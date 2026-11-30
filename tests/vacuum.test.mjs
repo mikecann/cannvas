@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { consumableLabel, lowConsumables, VACUUM_STALE_AFTER_MS, vacuumActions, vacuumErrorState, vacuumFrom, vacuumHeadline } from "../src/lib/vacuum.ts";
+import { consumableLabel, lowConsumables, VACUUM_STALE_AFTER_MS, vacuumActions, vacuumErrorState, vacuumFrom, vacuumHeadline, vacuumHomeBadge } from "../src/lib/vacuum.ts";
 
 const entity = (entityId, state, attributes = {}) => ({
   entityId,
@@ -124,4 +124,23 @@ test("errors show immediately while loading and expire stale readings after a mi
     vacuumErrorState(ready, 10_000, 10_000 + VACUUM_STALE_AFTER_MS, "The vacuum is unavailable"),
     { kind: "error", message: "The vacuum is unavailable" },
   );
+});
+
+test("home screen badge only shows while active, paused or stuck", () => {
+  const badge = (state, extra) => vacuumHomeBadge(vacuumFrom(roborock(state, extra)));
+  assert.equal(badge("docked"), null);
+  assert.equal(badge("idle"), null);
+  assert.equal(badge("unavailable"), null);
+  assert.deepEqual(badge("cleaning"), { label: "Vacuum cleaning", tone: "busy" });
+  assert.deepEqual(
+    badge("cleaning", [entity("sensor.roborock_q7_max_current_room", "Living room")]),
+    { label: "Cleaning Living room", tone: "busy" },
+  );
+  assert.deepEqual(badge("returning"), { label: "Returning to dock", tone: "busy" });
+  assert.deepEqual(badge("paused"), { label: "Vacuum paused", tone: "problem" });
+  assert.deepEqual(badge("error"), { label: "Vacuum stuck", tone: "problem" });
+  const jammed = roborock("error").map((item) => item.entityId === "sensor.roborock_q7_max_vacuum_error"
+    ? { ...item, state: "main_brush_jammed" }
+    : item);
+  assert.deepEqual(vacuumHomeBadge(vacuumFrom(jammed)), { label: "Vacuum · Main brush jammed", tone: "problem" });
 });

@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   BatteryCharging,
   BedDouble,
+  Bot,
   ChevronDown,
   Droplets,
   House,
@@ -34,9 +35,11 @@ import {
   type VacuumMopIntensity,
   vacuumActions,
   vacuumHeadline,
+  vacuumHomeBadge,
 } from "../lib/vacuum";
 
 const POLL_MS = 5_000;
+const HOME_WIDGET_POLL_MS = 30_000;
 // The Roborock reports back through its cloud, so check twice after a tap.
 const AFTER_ACTION_REFRESH_MS = [2_000, 8_000];
 const SETTING_PENDING_LIMIT_MS = 10_000;
@@ -75,6 +78,26 @@ export function VacuumApp() {
         </>
       )}
     </section>
+  );
+}
+
+/** The home screen's vacuum badge, next to solar and car. Shown only while active or stuck. */
+export function VacuumHomeWidget({ onOpen }: { onOpen: () => void }) {
+  const { state } = useVacuum(HOME_WIDGET_POLL_MS);
+  if (state.kind !== "ready" || !state.configured || !state.vacuum) return null;
+  const badge = vacuumHomeBadge(state.vacuum);
+  if (!badge) return null;
+  return (
+    <button
+      type="button"
+      className={`vacuum-home-widget tone-${badge.tone}`}
+      aria-label={`${badge.label}. Open vacuum controls`}
+      onPointerDown={(event) => event.stopPropagation()}
+      onClick={onOpen}
+    >
+      {badge.tone === "problem" ? <AlertTriangle aria-hidden="true" /> : <Bot aria-hidden="true" />}
+      <span>{badge.label}</span>
+    </button>
   );
 }
 

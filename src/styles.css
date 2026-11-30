@@ -1040,9 +1040,15 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .car-charging-modes button:disabled:not(.is-selected) { opacity: .55; }
 .car-charging-modes button:active:not(:disabled) { transform: scale(.97); }
 
-/* The solar and car readouts share one row, so the car sits right after the grid figure. */
-.power-home-widgets { position: absolute; left: 4px; bottom: 100%; margin-bottom: 2px; display: flex; align-items: center; gap: 18px; }
+/* The solar, car and active vacuum readouts share one row above the weather. */
+.power-home-widgets { position: absolute; left: 4px; right: 4px; bottom: 100%; margin-bottom: 2px; display: flex; align-items: center; gap: 18px; }
 .car-home-widget.charging svg { color: #75d3b6; }
+.vacuum-home-widget { min-width: 0; max-width: 420px; min-height: 42px; padding: 0 15px 0 12px; display: inline-flex; align-items: center; gap: 8px; border: 1px solid rgba(255,255,255,.24); border-radius: 999px; color: rgba(255,255,255,.95); background: rgba(16,22,29,.64); box-shadow: 0 6px 18px rgba(0,0,0,.22); font: 700 1rem "DM Sans", sans-serif; white-space: nowrap; cursor: pointer; }
+.vacuum-home-widget svg { width: 19px; height: 19px; flex: 0 0 auto; color: #ffd36f; }
+.vacuum-home-widget span { overflow: hidden; text-overflow: ellipsis; }
+.vacuum-home-widget.tone-problem { border-color: rgba(255,138,122,.6); background: rgba(124,33,27,.84); }
+.vacuum-home-widget.tone-problem svg { color: #ff9c8e; }
+.vacuum-home-widget:active { transform: scale(.98); }
 .solar-home-widget { min-height: 52px; padding: 0 4px; display: flex; align-items: center; gap: 18px; border: 0; color: rgba(255,255,255,.82); background: none; font: 700 1.05rem "DM Sans", sans-serif; text-shadow: 0 1px 3px rgba(0,0,0,.7); white-space: nowrap; cursor: pointer; }
 .solar-home-widget span { display: flex; align-items: center; gap: 7px; }
 .solar-home-widget svg { width: 19px; height: 19px; filter: drop-shadow(0 1px 2px rgba(0,0,0,.6)); }
