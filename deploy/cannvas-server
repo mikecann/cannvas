@@ -56,8 +56,12 @@ ALLOWED_ACTIONS = {
 VACUUM = "vacuum.roborock_q7_max"
 ENTITY_ACTIONS = {VACUUM: {"start", "pause", "return_to_base", "clean_area"}}
 # Rooms the kiosk can ask the vacuum to clean. It sends only the preset's name,
-# so it can never choose other Home Assistant areas.
-VACUUM_AREA_PRESETS = {"living_room_kitchen": ["living_room", "kitchen"]}
+# so it can never choose other Home Assistant areas. In Home Assistant, the
+# bedroom area is mapped to both Master bedroom (0_16) and Master Ensuite (0_17).
+VACUUM_AREA_PRESETS = {
+    "living_room_kitchen": ["living_room", "kitchen"],
+    "main_bedroom_ensuite": ["bedroom"],
+}
 VACUUM_MAP = "image.roborock_q7_max_map_0"
 # The Ring doorbell. The kiosk polls the ding every couple of seconds so the
 # doorbell pop-up shows straight away, and reads the camera's snapshots.

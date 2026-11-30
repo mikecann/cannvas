@@ -626,8 +626,9 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .vacuum-status small { margin-top: 1px; color: var(--muted); font-size: .76rem; font-weight: 700; }
 .vacuum-status.tone-problem small { color: #8d3932; }
 .vacuum-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.vacuum-actions button { min-height: 62px; padding: 6px 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 1px solid #e2dbd0; border-radius: 16px; color: var(--ink); background: #f7f3eb; font-size: .74rem; font-weight: 800; line-height: 1.15; }
+.vacuum-actions button { min-height: 62px; padding: 6px 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 1px solid #e2dbd0; border-radius: 16px; color: var(--ink); background: #f7f3eb; font-size: .74rem; font-weight: 800; line-height: 1.15; text-align: center; }
 .vacuum-actions button svg { width: 21px; height: 21px; flex: 0 0 auto; }
+.vacuum-actions button.is-primary { grid-column: 1 / -1; min-height: 54px; flex-direction: row; gap: 8px; }
 .vacuum-actions button.is-primary:not(:disabled) { border-color: var(--ink); color: white; background: var(--ink); }
 .vacuum-actions button:disabled { opacity: .4; }
 .vacuum-actions button:active:not(:disabled) { transform: scale(.97); }

@@ -213,12 +213,14 @@ Roborock vacuum, and switches for the two Elgato Key Lights.
   picture (through `/api/doorbell/snapshot`) if one actually loads.
 - **Vacuum:** its state (with the error when it has one), battery, the map
   through `/api/vacuum/map` zoomed to the house, Full clean (which also
-  resumes a paused clean), Living room & kitchen, Pause and Return to dock,
-  and any brush, filter or sensor with 10 hours or less left. The Pi server
-  allows only `vacuum.start`, `vacuum.pause`, `vacuum.return_to_base` and
-  `vacuum.clean_area`, and only for `vacuum.roborock_q7_max`. For a room
-  clean the page sends a preset name and the Pi turns it into Home Assistant
-  area ids (`living_room_kitchen` is `living_room` and `kitchen`), so the page
+  resumes a paused clean), Living room & kitchen, Main bedroom & ensuite, Pause
+  and Return to dock, and any brush, filter or sensor with 10 hours or less
+  left. The Pi server allows only `vacuum.start`, `vacuum.pause`,
+  `vacuum.return_to_base` and `vacuum.clean_area`, and only for
+  `vacuum.roborock_q7_max`. For a room clean the page sends a preset name and
+  the Pi turns it into Home Assistant area ids (`living_room_kitchen` is
+  `living_room` and `kitchen`; `main_bedroom_ensuite` is `bedroom`, which Home
+  Assistant maps to both Master bedroom and Master Ensuite), so the page
   can't choose other areas. Room cleans need the Roborock map to have rooms
   matched to those Home Assistant areas. Until then Home Assistant refuses
   them and the card says the vacuum doesn't know its rooms yet.

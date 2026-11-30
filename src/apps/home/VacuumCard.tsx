@@ -1,4 +1,4 @@
-import { AlertTriangle, BatteryCharging, Droplets, House, LoaderCircle, MapIcon, Pause, Play, Sofa, Wrench } from "lucide-react";
+import { AlertTriangle, BatteryCharging, BedDouble, Droplets, House, LoaderCircle, MapIcon, Pause, Play, Sofa, Wrench } from "lucide-react";
 import { type CSSProperties, useEffect, useState } from "react";
 import { whenLabel } from "../../lib/dates";
 import { runHomeAssistantAction } from "../../lib/homeAssistantAction";
@@ -8,8 +8,10 @@ import {
   consumableLabel,
   LIVING_ROOM_AND_KITCHEN,
   lowConsumables,
+  MAIN_BEDROOM_AND_ENSUITE,
   type Vacuum,
   type VacuumAction,
+  type VacuumAreaPreset,
   vacuumActions,
   vacuumHeadline,
 } from "../../lib/vacuum";
@@ -19,18 +21,19 @@ const AFTER_ACTION_REFRESH_MS = [2_000, 8_000];
 
 export function VacuumCard({ vacuum, onChanged }: { vacuum: Vacuum; onChanged: () => void }) {
   const now = useMinuteClock();
-  const [pending, setPending] = useState<VacuumAction | null>(null);
+  const [pending, setPending] = useState<string | null>(null);
   const [error, setError] = useState("");
   const headline = vacuumHeadline(vacuum);
   const allowed = vacuumActions(vacuum);
   const consumables = lowConsumables(vacuum.consumables);
 
-  const run = async (action: VacuumAction) => {
+  const run = async (action: VacuumAction, preset?: VacuumAreaPreset) => {
+    const key = preset ? `${action}:${preset}` : action;
     if (pending) return;
-    setPending(action);
+    setPending(key);
     setError("");
     try {
-      await runHomeAssistantAction(vacuum.entityId, action, "The vacuum didn't respond", action === "clean_area" ? LIVING_ROOM_AND_KITCHEN : undefined);
+      await runHomeAssistantAction(vacuum.entityId, action, "The vacuum didn't respond", preset);
       for (const delay of AFTER_ACTION_REFRESH_MS) window.setTimeout(onChanged, delay);
     } catch (requestError) {
       setError(errorText(requestError, "The vacuum didn't respond"));
@@ -39,17 +42,22 @@ export function VacuumCard({ vacuum, onChanged }: { vacuum: Vacuum; onChanged: (
     }
   };
 
-  const button = (action: VacuumAction, label: string, Icon: typeof Play, primary = false) => (
-    <button
-      type="button"
-      className={`${primary ? "is-primary" : ""}${pending === action ? " is-pending" : ""}`}
-      disabled={!allowed[action] || pending !== null}
-      onClick={() => void run(action)}
-    >
-      {pending === action ? <LoaderCircle aria-hidden="true" /> : <Icon aria-hidden="true" />}
-      {label}
-    </button>
-  );
+  const button = (action: VacuumAction, label: string, Icon: typeof Play, options?: { primary?: boolean; preset?: VacuumAreaPreset }) => {
+    const { primary = false, preset } = options ?? {};
+    const key = preset ? `${action}:${preset}` : action;
+    const isPending = pending === key;
+    return (
+      <button
+        type="button"
+        className={`${primary ? "is-primary" : ""}${isPending ? " is-pending" : ""}`.trim()}
+        disabled={!allowed[action] || pending !== null}
+        onClick={() => void run(action, preset)}
+      >
+        {isPending ? <LoaderCircle aria-hidden="true" /> : <Icon aria-hidden="true" />}
+        {label}
+      </button>
+    );
+  };
 
   const lastClean = vacuum.state !== "cleaning" && vacuum.lastClean
     ? [
@@ -74,8 +82,9 @@ export function VacuumCard({ vacuum, onChanged }: { vacuum: Vacuum; onChanged: (
           </div>
           <div className="vacuum-actions" role="group" aria-label="Vacuum controls">
             {/* Start resumes a paused clean, whichever rooms it was doing. */}
-            {button("start", vacuum.state === "paused" ? "Resume" : "Full clean", Play, true)}
-            {button("clean_area", "Living room & kitchen", Sofa)}
+            {button("start", vacuum.state === "paused" ? "Resume" : "Full clean", Play, { primary: true })}
+            {button("clean_area", "Living room & kitchen", Sofa, { preset: LIVING_ROOM_AND_KITCHEN })}
+            {button("clean_area", "Main bedroom & ensuite", BedDouble, { preset: MAIN_BEDROOM_AND_ENSUITE })}
             {button("pause", "Pause", Pause)}
             {button("return_to_base", "Return to dock", House)}
           </div>
