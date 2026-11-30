@@ -42,13 +42,11 @@ import { frontDoorFrom } from "../lib/doorbell";
 import { errorText, readJsonResponse } from "../lib/http";
 import { isFilming, KEY_LIGHTS, keyLightName } from "../lib/keyLights";
 import { usePolling } from "../lib/usePolling";
-import { vacuumFrom } from "../lib/vacuum";
 import { FAMILY, familyPersonFor } from "./home/family";
 import { FrontDoorCard } from "./home/FrontDoorCard";
 import { HomeLocationMap } from "./home/HomeLocationMap";
 import { HomeNetworkSection } from "./home/HomeNetworkSection";
 import { HomeSettingsDialog } from "./home/HomeSettingsDialog";
-import { VacuumCard } from "./home/VacuumCard";
 
 const STATUS_REFRESH_MS = 15_000;
 // UniFi rates are live numbers, but the Pi only needs to ask every few seconds.
@@ -145,7 +143,6 @@ export function HomeAutomationApp() {
     .sort((left, right) => Number(isOn(right)) - Number(isOn(left)) || left.name.localeCompare(right.name)), [entities, filter, showUnavailable]);
   const sensors = useMemo(() => entities.filter(isGlanceSensor).slice(0, 12), [entities]);
   const frontDoor = useMemo(() => frontDoorFrom(entities), [entities]);
-  const vacuum = useMemo(() => vacuumFrom(entities), [entities]);
   const keyLights = useMemo(() => entities.filter((entity) => KEY_LIGHTS.includes(entity.entityId)), [entities]);
 
   const releasePending = (entityId: string) => setPending((current) => {
@@ -240,7 +237,6 @@ export function HomeAutomationApp() {
             </section>
 
             {frontDoor && <FrontDoorCard door={frontDoor} />}
-            {vacuum && <VacuumCard vacuum={vacuum} onChanged={() => void refresh()} />}
 
             {keyLights.length > 0 && (
               <section className="home-filming-section">

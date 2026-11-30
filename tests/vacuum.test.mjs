@@ -13,12 +13,16 @@ const hours = { unit_of_measurement: "h", device_class: "duration" };
 
 // Shaped like the real Roborock Q7 Max entities in Home Assistant.
 const roborock = (state = "docked", extra = []) => [
-  entity("vacuum.roborock_q7_max", state),
+  entity("vacuum.roborock_q7_max", state, { fan_speed: "balanced" }),
   entity("sensor.roborock_q7_max_status", "charging"),
   entity("sensor.roborock_q7_max_vacuum_error", "none"),
   entity("sensor.roborock_q7_max_battery", "86", { unit_of_measurement: "%", device_class: "battery" }),
   entity("binary_sensor.roborock_q7_max_charging", "on"),
+  entity("binary_sensor.roborock_q7_max_mop_attached", "off"),
+  entity("binary_sensor.roborock_q7_max_water_box_attached", "on"),
   entity("binary_sensor.roborock_q7_max_water_shortage", "off"),
+  entity("select.roborock_q7_max_mop_intensity", "low"),
+  entity("sensor.roborock_q7_max_current_room", "unknown"),
   entity("sensor.roborock_q7_max_main_brush_time_left", "-242.461388888889", hours),
   entity("sensor.roborock_q7_max_side_brush_time_left", "64.2", hours),
   entity("sensor.roborock_q7_max_filter_time_left", "9.6", hours),
@@ -38,6 +42,11 @@ test("reads the vacuum and the sensors named after it", () => {
   assert.equal(vacuum.error, null);
   assert.equal(vacuum.battery, 86);
   assert.equal(vacuum.charging, true);
+  assert.equal(vacuum.fanSpeed, "balanced");
+  assert.equal(vacuum.mopIntensity, "low");
+  assert.equal(vacuum.mopAttached, false);
+  assert.equal(vacuum.waterBoxAttached, true);
+  assert.equal(vacuum.currentRoom, null);
   assert.equal(vacuum.cleaningMinutes, 80);
   assert.equal(vacuum.cleaningArea, 88.5);
   assert.equal(vacuum.lastClean.toISOString(), "2026-10-18T07:52:50.000Z");
@@ -55,6 +64,10 @@ test("describes each state in plain words", () => {
   assert.deepEqual(headline("docked"), { title: "Docked", detail: "Charging · 86%", tone: "ok" });
   assert.equal(headline("cleaning").title, "Cleaning");
   assert.equal(headline("cleaning").detail, "88.5 m² · 80 min so far");
+  assert.equal(
+    headline("cleaning", [entity("sensor.roborock_q7_max_current_room", "Living room")]).detail,
+    "Living room · 88.5 m² · 80 min so far",
+  );
   assert.equal(headline("returning").title, "Returning to dock");
   assert.equal(headline("paused").title, "Paused");
   assert.equal(headline("unavailable").tone, "offline");

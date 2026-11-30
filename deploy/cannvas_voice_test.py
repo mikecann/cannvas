@@ -267,6 +267,8 @@ class QuickCommandTest(unittest.TestCase):
         self.assertEqual(self.quick("show me the to-do list"), ("open_app", {"app": "to-dos"}))
         self.assertEqual(self.quick("Go home."), ("open_app", {"app": "home"}))
         self.assertEqual(self.quick("bring up Sammy cam"), ("open_app", {"app": "sammy cam"}))
+        self.assertEqual(self.quick("open the vacuum"), ("open_app", {"app": "vacuum"}))
+        self.assertEqual(self.quick("show me the roborock"), ("open_app", {"app": "vacuum"}))
         # Speech recognition sometimes hears "open" as "opened".
         self.assertEqual(self.quick("Opened the calendar."), ("open_app", {"app": "calendar"}))
 

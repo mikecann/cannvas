@@ -54,6 +54,10 @@ ALLOWED_ACTIONS = {
 # The Roborock drives around the house, so the kiosk gets these actions for
 # this one vacuum and nothing else in its domain.
 VACUUM = "vacuum.roborock_q7_max"
+VACUUM_OBJECT_ID = VACUUM.partition(".")[2]
+VACUUM_MOP_INTENSITY = f"select.{VACUUM_OBJECT_ID}_mop_intensity"
+VACUUM_FAN_SPEEDS = {"quiet", "balanced", "turbo", "max"}
+VACUUM_MOP_INTENSITIES = {"off", "low", "medium", "high"}
 ENTITY_ACTIONS = {VACUUM: {"start", "pause", "return_to_base", "clean_area"}}
 # Rooms the kiosk can ask the vacuum to clean. It sends only the preset's name,
 # so it can never choose other Home Assistant areas. In Home Assistant, the
@@ -63,6 +67,32 @@ VACUUM_AREA_PRESETS = {
     "main_bedroom_ensuite": ["bedroom"],
 }
 VACUUM_MAP = "image.roborock_q7_max_map_0"
+
+
+def is_vacuum_entity(entity_id: str) -> bool:
+    """True for the Roborock itself and the sensors/selects named after it."""
+    return entity_id == VACUUM or entity_id.partition(".")[2].startswith(f"{VACUUM_OBJECT_ID}_")
+
+
+def vacuum_settings(body: Any) -> dict[str, str]:
+    """Validate suction and/or mop-water updates for the Roborock."""
+    if not isinstance(body, dict) or not body:
+        raise ValueError("Choose a suction or mop setting to change")
+    unknown = set(body) - {"fanSpeed", "mopIntensity"}
+    if unknown:
+        raise ValueError("That vacuum setting is not allowed")
+    changes: dict[str, str] = {}
+    if "fanSpeed" in body:
+        speed = body["fanSpeed"]
+        if not isinstance(speed, str) or speed not in VACUUM_FAN_SPEEDS:
+            raise ValueError("Choose Quiet, Balanced, Turbo or Max suction")
+        changes["fanSpeed"] = speed
+    if "mopIntensity" in body:
+        mop = body["mopIntensity"]
+        if not isinstance(mop, str) or mop not in VACUUM_MOP_INTENSITIES:
+            raise ValueError("Choose Off, Low, Medium or High mop water")
+        changes["mopIntensity"] = mop
+    return changes
 # The Ring doorbell. The kiosk polls the ding every couple of seconds so the
 # doorbell pop-up shows straight away, and reads the camera's snapshots.
 FRONT_DOOR_CAMERA = "camera.front_door_live_view"
@@ -329,6 +359,7 @@ def public_entity(entity: dict[str, Any]) -> dict[str, Any]:
                 "temperature",
                 "current_temperature",
                 "hvac_action",
+                "fan_speed",
                 "latitude",
                 "longitude",
                 "gps_accuracy",
@@ -1803,6 +1834,58 @@ class CannvasHandler(SimpleHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def get_vacuum(self, query: str) -> None:
+        config = load_config()
+        if not config:
+            self.send_json(200, {"configured": False})
+            return
+        try:
+            states = home_assistant_request(config, "/api/states")
+            entities = [
+                public_entity(entity)
+                for entity in states
+                if isinstance(entity, dict) and is_vacuum_entity(str(entity.get("entity_id", "")))
+            ]
+            self.send_json(200, {"configured": True, "entities": entities})
+        except Exception as error:  # The response deliberately avoids leaking network or token details.
+            self.home_assistant_error(error)
+
+    def post_vacuum_settings(self) -> None:
+        config = load_config()
+        if not config:
+            self.send_json(409, {"error": "Home Assistant is not connected"})
+            return
+        try:
+            changes = vacuum_settings(self.read_json())
+            if "fanSpeed" in changes:
+                home_assistant_request(
+                    config,
+                    "/api/services/vacuum/set_fan_speed",
+                    {"entity_id": VACUUM, "fan_speed": changes["fanSpeed"]},
+                )
+            if "mopIntensity" in changes:
+                home_assistant_request(
+                    config,
+                    "/api/services/select/select_option",
+                    {"entity_id": VACUUM_MOP_INTENSITY, "option": changes["mopIntensity"]},
+                )
+            self.send_json(200, {"ok": True, "settings": changes})
+        except ValueError as error:
+            self.send_json(400, {"error": str(error)})
+        except Exception as error:
+            self.home_assistant_error(error)
+
+    def post_vacuum_locate(self) -> None:
+        config = load_config()
+        if not config:
+            self.send_json(409, {"error": "Home Assistant is not connected"})
+            return
+        try:
+            home_assistant_request(config, "/api/services/vacuum/locate", {"entity_id": VACUUM})
+            self.send_json(200, {"ok": True})
+        except Exception as error:
+            self.home_assistant_error(error)
+
     def get_vacuum_map(self, query: str) -> None:
         self.send_home_assistant_image(f"/api/image_proxy/{VACUUM_MAP}", "The vacuum has no map right now")
 
@@ -1949,6 +2032,7 @@ class CannvasHandler(SimpleHTTPRequestHandler):
         "/api/car/history": get_car_history,
         "/api/home-assistant/status": get_home_assistant_status,
         "/api/home-assistant/entity": get_home_assistant_entity,
+        "/api/vacuum": get_vacuum,
         "/api/vacuum/map": get_vacuum_map,
         "/api/doorbell/ding": get_doorbell_ding,
         "/api/doorbell/snapshot": get_doorbell_snapshot,
@@ -1971,6 +2055,8 @@ class CannvasHandler(SimpleHTTPRequestHandler):
         "/api/lights/restart": post_lights_restart,
         "/api/lights/schedule": post_lights_schedule,
         "/api/car/settings": post_car_settings,
+        "/api/vacuum/settings": post_vacuum_settings,
+        "/api/vacuum/locate": post_vacuum_locate,
         "/api/voice/listen": post_voice_listen,
         "/api/voice/cancel": post_voice_cancel,
         "/api/voice/training/start": post_voice_training_start,

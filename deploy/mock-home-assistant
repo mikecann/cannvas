@@ -69,7 +69,11 @@ def initial_states() -> dict[str, dict[str, Any]]:
         entity(f"sensor.{VACUUM}_battery", "86", "Roborock Q7 Max Battery", device_class="battery", unit_of_measurement="%"),
         entity(f"binary_sensor.{VACUUM}_cleaning", "off", "Roborock Q7 Max Cleaning", device_class="running"),
         entity(f"binary_sensor.{VACUUM}_charging", "on", "Roborock Q7 Max Charging", device_class="battery_charging"),
+        entity(f"binary_sensor.{VACUUM}_mop_attached", "off", "Roborock Q7 Max Mop attached", device_class="connectivity"),
+        entity(f"binary_sensor.{VACUUM}_water_box_attached", "on", "Roborock Q7 Max Water box attached", device_class="connectivity"),
         entity(f"binary_sensor.{VACUUM}_water_shortage", "off", "Roborock Q7 Max Water shortage", device_class="problem"),
+        entity(f"select.{VACUUM}_mop_intensity", "low", "Roborock Q7 Max Mop intensity"),
+        entity(f"sensor.{VACUUM}_current_room", "unknown", "Roborock Q7 Max Current room"),
         entity(f"sensor.{VACUUM}_main_brush_time_left", "212.5", "Roborock Q7 Max Main brush time left", **hours),
         entity(f"sensor.{VACUUM}_side_brush_time_left", "64.2", "Roborock Q7 Max Side brush time left", **hours),
         entity(f"sensor.{VACUUM}_filter_time_left", "9.6", "Roborock Q7 Max Filter time left", **hours),
@@ -236,17 +240,31 @@ class MockHomeAssistant(BaseHTTPRequestHandler):
                 return
             elif path.startswith("/api/services/"):
                 domain, _, service = path.removeprefix("/api/services/").partition("/")
-                self.run_service(domain, service, str(body.get("entity_id", "")))
+                self.run_service(domain, service, str(body.get("entity_id", "")), body)
             else:
                 self.send_value({"message": "Not found"}, 404)
                 return
             self.send_value([])
 
-    def run_service(self, domain: str, service: str, entity_id: str) -> None:
+    def run_service(self, domain: str, service: str, entity_id: str, body: dict[str, Any] | None = None) -> None:
+        body = body or {}
         print(f"mock: {domain}.{service} {entity_id}", flush=True)
         if service in {"turn_on", "turn_off"} and domain in {"light", "switch", "fan", "input_boolean"}:
             self.set_state(entity_id, "on" if service == "turn_on" else "off")
+        elif domain == "select" and service == "select_option":
+            option = body.get("option")
+            if isinstance(option, str):
+                self.set_state(entity_id, option)
         elif domain == "vacuum":
+            if service == "set_fan_speed":
+                speed = body.get("fan_speed")
+                if isinstance(speed, str):
+                    row = self.states.get(entity_id)
+                    if row:
+                        row["attributes"]["fan_speed"] = speed
+                return
+            if service == "locate":
+                return
             state, status = {"start": ("cleaning", "cleaning"), "clean_area": ("cleaning", "segment_cleaning"),
                              "pause": ("paused", "paused"),
                              "return_to_base": ("returning", "returning_home")}.get(service, ("idle", "idle"))

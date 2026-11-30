@@ -609,33 +609,6 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .doorbell-snapshot { position: relative; aspect-ratio: 16 / 9; overflow: hidden; border-radius: 16px; background: #2b2f36; }
 .doorbell-snapshot img { width: 100%; height: 100%; display: block; object-fit: cover; }
 .front-door-picture { width: min(100%, 520px); }
-.vacuum-body { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
-.vacuum-controls { min-width: 0; display: flex; flex-direction: column; gap: 12px; }
-.vacuum-map { position: relative; aspect-ratio: 4 / 3; overflow: hidden; border-radius: 16px; background: #f3efe8; }
-.vacuum-map img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: contain; }
-.vacuum-map.is-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--muted); font-size: .8rem; font-weight: 700; }
-.vacuum-map.is-empty svg { width: 28px; height: 28px; }
-.vacuum-status { display: flex; align-items: center; gap: 11px; }
-.vacuum-status > span { width: 44px; height: 44px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 14px; color: #326d5f; background: #dff2ec; }
-.vacuum-status > span svg { width: 22px; height: 22px; }
-.vacuum-status.tone-busy > span { color: #725006; background: #ffd974; }
-.vacuum-status.tone-problem > span { color: #8d3932; background: #ffe0da; }
-.vacuum-status.tone-offline > span { color: #6f746f; background: #eeeae2; }
-.vacuum-status div { min-width: 0; display: flex; flex-direction: column; }
-.vacuum-status strong { font: 700 1.3rem "Fraunces", serif; }
-.vacuum-status small { margin-top: 1px; color: var(--muted); font-size: .76rem; font-weight: 700; }
-.vacuum-status.tone-problem small { color: #8d3932; }
-.vacuum-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.vacuum-actions button { min-height: 62px; padding: 6px 8px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 1px solid #e2dbd0; border-radius: 16px; color: var(--ink); background: #f7f3eb; font-size: .74rem; font-weight: 800; line-height: 1.15; text-align: center; }
-.vacuum-actions button svg { width: 21px; height: 21px; flex: 0 0 auto; }
-.vacuum-actions button.is-primary { grid-column: 1 / -1; min-height: 54px; flex-direction: row; gap: 8px; }
-.vacuum-actions button.is-primary:not(:disabled) { border-color: var(--ink); color: white; background: var(--ink); }
-.vacuum-actions button:disabled { opacity: .4; }
-.vacuum-actions button:active:not(:disabled) { transform: scale(.97); }
-.vacuum-actions button.is-pending { opacity: 1; }
-.vacuum-actions button.is-pending svg { animation: home-spin 1s linear infinite; }
-.vacuum-attention svg { color: #c26a1b; }
-.vacuum-last-clean { margin: 0; color: var(--muted); font-size: .74rem; font-weight: 700; }
 .home-filming-section { margin-top: 10px; margin-bottom: 26px; }
 .home-filming-section .home-device-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 
@@ -1322,3 +1295,60 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .lights-schedule > small { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: .85rem; font-weight: 600; }
 .lights-schedule > small svg { width: 16px; height: 16px; }
 .lights-strings-error { padding: 12px 0 0; font-size: .9rem; font-weight: 700; }
+
+/* Vacuum: dedicated Roborock page (src/apps/VacuumApp.tsx). */
+.vacuum-app { height: 100%; padding: 36px 34px 22px; display: flex; flex-direction: column; gap: 18px; overflow-y: auto; background: var(--cream); }
+.vacuum-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.vacuum-header h1 { font-size: 2.75rem; }
+.vacuum-battery-pill { padding: 10px 18px; display: inline-flex; align-items: center; gap: 8px; border-radius: 999px; color: #1e6252; background: #dff2ec; font-size: .95rem; font-weight: 800; }
+.vacuum-battery-pill svg { width: 19px; height: 19px; }
+.vacuum-map-card, .vacuum-actions-card, .vacuum-settings { padding: 24px 26px; display: flex; flex-direction: column; gap: 18px; border: 1px solid #e2dbd0; border-radius: 26px; background: var(--paper); box-shadow: 0 8px 22px rgba(64,53,38,.06); }
+.vacuum-map { position: relative; aspect-ratio: 4 / 3; max-height: 620px; overflow: hidden; border-radius: 20px; background: #f3efe8; }
+.vacuum-map img { position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: contain; padding: 14px; }
+.vacuum-map.is-empty { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: var(--muted); font-size: .95rem; font-weight: 700; }
+.vacuum-map.is-empty svg { width: 34px; height: 34px; }
+.vacuum-overview-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 2px 4px; }
+.vacuum-status { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.vacuum-status > span { width: 58px; height: 58px; display: grid; place-items: center; flex: 0 0 auto; border-radius: 18px; color: #326d5f; background: #dff2ec; }
+.vacuum-status > span svg { width: 28px; height: 28px; }
+.vacuum-status.tone-busy > span { color: #725006; background: #ffd974; }
+.vacuum-status.tone-problem > span { color: #8d3932; background: #ffe0da; }
+.vacuum-status.tone-offline > span { color: #6f746f; background: #eeeae2; }
+.vacuum-status div { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.vacuum-status strong { font: 700 1.85rem/1.1 "Fraunces", serif; }
+.vacuum-status small { color: var(--muted); font-size: .98rem; font-weight: 700; }
+.vacuum-status.tone-problem small { color: #8d3932; }
+.vacuum-last-clean { flex: 0 0 auto; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; color: var(--muted); font-size: .92rem; font-weight: 700; text-align: right; }
+.vacuum-last-clean small { font-size: .88rem; }
+.vacuum-water-warning { margin: 0; }
+.vacuum-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.vacuum-actions button { display: flex; align-items: center; justify-content: center; gap: 10px; border: 1px solid #e2dbd0; border-radius: 20px; color: var(--ink); background: #f2ede4; font-weight: 800; text-align: center; cursor: pointer; }
+.vacuum-actions button svg { width: 24px; height: 24px; flex: 0 0 auto; }
+.vacuum-actions .vacuum-action-primary { grid-column: 1 / -1; min-height: 82px; font-size: 1.3rem; }
+.vacuum-actions .vacuum-action-primary:not(:disabled) { border-color: var(--ink); color: white; background: var(--ink); }
+.vacuum-actions .vacuum-action-room { min-height: 112px; padding: 16px 18px; flex-direction: column; gap: 9px; font-size: 1.08rem; line-height: 1.2; }
+.vacuum-actions .vacuum-action-room svg { width: 28px; height: 28px; }
+.vacuum-actions .vacuum-action-secondary { min-height: 70px; padding: 12px 16px; font-size: 1.02rem; }
+.vacuum-actions button:disabled { opacity: .4; cursor: default; }
+.vacuum-actions button:active:not(:disabled) { transform: scale(.98); }
+.vacuum-actions button.is-pending { opacity: 1; }
+.vacuum-settings { padding: 8px 26px 18px; gap: 0; }
+.vacuum-setting-row { min-height: 86px; display: flex; align-items: center; justify-content: space-between; gap: 16px; border-bottom: 1px solid #efe9df; }
+.vacuum-setting-row:last-of-type { border-bottom: 0; }
+.vacuum-setting-row > strong, .vacuum-setting-row > div strong { display: block; font-size: 1.15rem; font-weight: 800; }
+.vacuum-setting-row > div small { display: block; margin-top: 2px; color: var(--muted); font-size: .85rem; font-weight: 600; }
+.vacuum-choice { display: flex; gap: 4px; padding: 5px; border-radius: 18px; background: #f1ece4; }
+.vacuum-choice button { min-height: 54px; padding: 0 18px; display: inline-flex; align-items: center; gap: 6px; border: 0; border-radius: 14px; color: var(--muted); background: none; font-size: .98rem; font-weight: 800; cursor: pointer; }
+.vacuum-choice button svg { width: 17px; height: 17px; }
+.vacuum-choice button.is-selected { color: var(--ink); background: var(--paper); box-shadow: 0 2px 8px rgba(64,53,38,.12); }
+.vacuum-choice button:disabled { cursor: default; }
+.vacuum-choice button:disabled:not(.is-selected) { opacity: .55; }
+.vacuum-choice button:active:not(:disabled) { transform: scale(.97); }
+.vacuum-locate-button { min-height: 54px; padding: 0 20px; display: inline-flex; align-items: center; gap: 8px; border: 1px solid #e2dbd0; border-radius: 16px; color: var(--ink); background: #f1ece4; font-size: .98rem; font-weight: 800; cursor: pointer; }
+.vacuum-locate-button svg { width: 20px; height: 20px; }
+.vacuum-locate-button:disabled { opacity: .45; cursor: default; }
+.vacuum-locate-button:active:not(:disabled) { transform: scale(.97); }
+.vacuum-maintenance { padding-top: 16px; border-top: 1px solid #efe9df; display: flex; flex-direction: column; gap: 10px; }
+.vacuum-maintenance strong { font-size: 1.05rem; font-weight: 800; }
+.vacuum-attention svg { color: #c26a1b; }
+.vacuum-settings-error { padding-top: 12px; color: #9c3522; font-size: .9rem; font-weight: 700; }

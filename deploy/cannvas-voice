@@ -147,6 +147,7 @@ APPS = {
     "weather": "weather",
     "home controls": "home-automation",
     "solar": "solar",
+    "vacuum": "vacuum",
     "sammy's tablets": "sammy-tablets",
     "sammy cam": "sammy-cam",
     "inventory": "inventory",
@@ -297,7 +298,7 @@ APP_ALIASES = {
     "home screen": "home", "todos": "to-dos", "to dos": "to-dos", "to do": "to-dos", "to do list": "to-dos",
     "to do lists": "to-dos", "todo list": "to-dos", "todo lists": "to-dos", "chore": "chores", "joshua's chores": "chores",
     "lights": "home controls", "home control": "home controls", "solar panels": "solar", "sammy": "sammy's tablets",
-    "sammy's camera": "sammy cam", "dog cam": "sammy cam",
+    "sammy's camera": "sammy cam", "dog cam": "sammy cam", "roborock": "vacuum", "vacuum cleaner": "vacuum",
 }
 
 

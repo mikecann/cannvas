@@ -198,8 +198,9 @@ Assistant token.
 
 #### Front door, vacuum and filming lights
 
-Home controls has a card for the Ring doorbell at the front door, one for the
-Roborock vacuum, and switches for the two Elgato Key Lights.
+Home controls has a card for the Ring doorbell at the front door and switches
+for the two Elgato Key Lights. The Roborock vacuum has its own **Vacuum** page
+under **More**.
 
 - **Doorbell:** when `event.front_door_ding` fires, a pop-up shows over
   whatever is on screen with a big bell and the time. A tap or a minute closes
@@ -211,19 +212,23 @@ Roborock vacuum, and switches for the two Elgato Key Lights.
   battery. Ring only gives Home Assistant pictures with a Ring Protect plan,
   which we don't have, so the card and pop-up only show the front door
   picture (through `/api/doorbell/snapshot`) if one actually loads.
-- **Vacuum:** its state (with the error when it has one), battery, the map
-  through `/api/vacuum/map` zoomed to the house, Full clean (which also
-  resumes a paused clean), Living room & kitchen, Main bedroom & ensuite, Pause
-  and Return to dock, and any brush, filter or sensor with 10 hours or less
-  left. The Pi server allows only `vacuum.start`, `vacuum.pause`,
-  `vacuum.return_to_base` and `vacuum.clean_area`, and only for
-  `vacuum.roborock_q7_max`. For a room clean the page sends a preset name and
-  the Pi turns it into Home Assistant area ids (`living_room_kitchen` is
-  `living_room` and `kitchen`; `main_bedroom_ensuite` is `bedroom`, which Home
-  Assistant maps to both Master bedroom and Master Ensuite), so the page
-  can't choose other areas. Room cleans need the Roborock map to have rooms
-  matched to those Home Assistant areas. Until then Home Assistant refuses
-  them and the card says the vacuum doesn't know its rooms yet.
+- **Vacuum:** its own page under **More** backed by `/api/vacuum` and
+  `/api/vacuum/map` (zoomed to the house). It shows battery, state (with the
+  current room while cleaning or error reason when stuck), last clean stats,
+  Full clean (which also resumes a paused clean), Living room & kitchen, Main
+  bedroom & ensuite, Pause and Return to dock, plus a collapsible **Settings &
+  maintenance** drawer for suction (`/api/vacuum/settings`), mop water, Find
+  vacuum (`/api/vacuum/locate`), and any brush, filter or sensor with 10 hours
+  or less left. On `/api/home-assistant/action`, the Pi server allows only
+  `vacuum.start`, `vacuum.pause`, `vacuum.return_to_base` and
+  `vacuum.clean_area`, and only for `vacuum.roborock_q7_max`. For a room clean
+  the page sends a preset name and the Pi turns it into Home Assistant area ids
+  (`living_room_kitchen` is `living_room` and `kitchen`; `main_bedroom_ensuite`
+  is `bedroom`, which Home Assistant maps to both Master bedroom and Master
+  Ensuite), so the page can't choose other areas. Room cleans need the Roborock
+  map to have rooms matched to those Home Assistant areas. Until then Home
+  Assistant refuses them and the page says the vacuum doesn't know its rooms
+  yet.
 - **Filming lights:** while either Key Light is on, the home screen says
   "Dad's filming" under the clock.
 
