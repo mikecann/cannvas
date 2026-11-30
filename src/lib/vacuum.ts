@@ -61,6 +61,19 @@ export type VacuumState =
   | { kind: "ready"; configured: false; vacuum: null }
   | { kind: "ready"; configured: true; vacuum: Vacuum | null };
 
+export const VACUUM_STALE_AFTER_MS = 60 * 1000;
+
+/** Keep a fresh reading across brief blips; surface an error once it ages out or on first load. */
+export function vacuumErrorState(
+  current: VacuumState,
+  lastSuccessMs: number,
+  nowMs: number,
+  message: string,
+): VacuumState {
+  if (current.kind === "ready" && nowMs - lastSuccessMs < VACUUM_STALE_AFTER_MS) return current;
+  return { kind: "error", message };
+}
+
 export type VacuumHeadline = { title: string; detail: string; tone: "ok" | "busy" | "problem" | "offline" };
 
 const CONSUMABLES: Record<string, { name: string; verb: string }> = {

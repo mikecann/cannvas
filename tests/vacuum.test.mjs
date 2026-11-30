@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { consumableLabel, lowConsumables, vacuumActions, vacuumFrom, vacuumHeadline } from "../src/lib/vacuum.ts";
+import { consumableLabel, lowConsumables, VACUUM_STALE_AFTER_MS, vacuumActions, vacuumErrorState, vacuumFrom, vacuumHeadline } from "../src/lib/vacuum.ts";
 
 const entity = (entityId, state, attributes = {}) => ({
   entityId,
@@ -108,4 +108,20 @@ test("labels consumables, including ones Cannvas doesn't know", () => {
   assert.equal(consumableLabel({ key: "sensor", hoursLeft: 0.2 }), "Sensors: clean now");
   assert.equal(consumableLabel({ key: "sensor", hoursLeft: -3.4 }), "Sensors: clean now (3 h overdue)");
   assert.equal(consumableLabel({ key: "dust_bag", hoursLeft: 4 }), "Dust bag: 4 h left");
+});
+
+test("errors show immediately while loading and expire stale readings after a minute", () => {
+  const ready = { kind: "ready", configured: true, vacuum: vacuumFrom(roborock()) };
+  assert.deepEqual(
+    vacuumErrorState({ kind: "loading" }, 0, 30_000, "The vacuum is unavailable"),
+    { kind: "error", message: "The vacuum is unavailable" },
+  );
+  assert.equal(
+    vacuumErrorState(ready, 10_000, 10_000 + VACUUM_STALE_AFTER_MS - 1, "The vacuum is unavailable"),
+    ready,
+  );
+  assert.deepEqual(
+    vacuumErrorState(ready, 10_000, 10_000 + VACUUM_STALE_AFTER_MS, "The vacuum is unavailable"),
+    { kind: "error", message: "The vacuum is unavailable" },
+  );
 });

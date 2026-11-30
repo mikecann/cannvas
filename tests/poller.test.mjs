@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createPoller } from "../src/lib/poller.ts";
+import { createPoller, isPollStopped, isPollTimeout } from "../src/lib/poller.ts";
 
 function manualClock() {
   const timers = [];
@@ -136,6 +136,8 @@ test("a hung run times out, is aborted, and polling carries on", async () => {
   });
   poller.start();
   await waitFor(() => signal?.aborted && clock.pending().length === 1);
+  assert.equal(isPollTimeout(signal), true);
+  assert.equal(isPollStopped(signal), false);
   poller.stop();
 });
 
@@ -173,6 +175,8 @@ test("stopping aborts the run in progress", async () => {
   await settle();
   poller.stop();
   assert.equal(signal.aborted, true);
+  assert.equal(isPollStopped(signal), true);
+  assert.equal(isPollTimeout(signal), false);
 });
 
 test("a task that throws straight away is handled, running or not", async () => {

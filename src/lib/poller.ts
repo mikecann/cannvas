@@ -16,6 +16,18 @@ type Schedule = (callback: () => void, delay: number) => unknown;
 type Cancel = (timer: unknown) => void;
 
 export const DEFAULT_POLL_TIMEOUT_MS = 30_000;
+const POLL_STOPPED = new Error("Stopped");
+const POLL_TIMED_OUT = new Error("Timed out");
+
+/** True when the poller stopped (for example on unmount), not when a run timed out. */
+export function isPollStopped(signal: AbortSignal): boolean {
+  return signal.aborted && signal.reason === POLL_STOPPED;
+}
+
+/** True when a run was aborted because it exceeded its timeoutMs. */
+export function isPollTimeout(signal: AbortSignal): boolean {
+  return signal.aborted && signal.reason === POLL_TIMED_OUT;
+}
 
 export type PollerOptions = {
   task: PollTask;
@@ -47,7 +59,7 @@ export function runWithTimeout(
 ): Promise<number | void> {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
-      controller.abort(new Error("Timed out"));
+      controller.abort(POLL_TIMED_OUT);
     }, timeoutMs);
     // A timeout or stop settles the run even if the task ignores the signal.
     controller.signal.addEventListener("abort", () => {
@@ -149,7 +161,7 @@ export function createPoller({
       active = false;
       rerun = false;
       clearTimer();
-      controller?.abort(new Error("Stopped"));
+      controller?.abort(POLL_STOPPED);
     },
     refresh() {
       if (!active) {
