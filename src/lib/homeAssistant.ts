@@ -8,6 +8,7 @@ export type HomeAssistantAttributes = {
   temperature?: number;
   current_temperature?: number;
   hvac_action?: string;
+  fan_speed?: string;
   latitude?: number;
   longitude?: number;
   gps_accuracy?: number;

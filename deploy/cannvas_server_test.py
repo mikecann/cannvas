@@ -106,6 +106,9 @@ def fake_states() -> list[dict]:
         {"entity_id": "input_select.outside_lights_on_at", "state": "sunset"},
         {"entity_id": "input_datetime.outside_lights_on_time", "state": "19:00:00"},
         {"entity_id": "input_datetime.outside_lights_off_time", "state": "22:00:00"},
+        {"entity_id": "vacuum.roborock_q7_max", "state": "docked", "attributes": {"friendly_name": "Roborock Q7 Max", "fan_speed": "balanced"}},
+        {"entity_id": "sensor.roborock_q7_max_battery", "state": "100", "attributes": {"unit_of_measurement": "%"}},
+        {"entity_id": "select.roborock_q7_max_mop_intensity", "state": "low"},
     ]
     return [FakeUpstream.state_overrides.get(str(state["entity_id"]), state) for state in states]
 
@@ -584,6 +587,60 @@ class CannvasServerTest(unittest.TestCase):
         self.assertEqual(response.getheader("Content-Type"), "image/png")
         self.assertEqual(response.getheader("Cache-Control"), "no-store")
         self.assertEqual(FakeUpstream.requests, [("/api/image_proxy/image.roborock_q7_max_map_0", "Bearer " + "t" * 40)])
+
+    def test_vacuum_status_filters_to_roborock_entities(self) -> None:
+        response, body = self.request("GET", "/api/vacuum")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(json.loads(body), {"configured": False})
+
+        self.connect_home_assistant()
+        response, body = self.request("GET", "/api/vacuum")
+        self.assertEqual(response.status, 200)
+        data = json.loads(body)
+        self.assertTrue(data["configured"])
+        by_id = {item["entityId"]: item for item in data["entities"]}
+        self.assertEqual(set(by_id), {
+            "vacuum.roborock_q7_max",
+            "sensor.roborock_q7_max_battery",
+            "select.roborock_q7_max_mop_intensity",
+        })
+        self.assertEqual(by_id["vacuum.roborock_q7_max"]["attributes"]["fan_speed"], "balanced")
+
+    def test_vacuum_settings_updates_suction_and_mop(self) -> None:
+        self.connect_home_assistant()
+        response, body = self.request(
+            "POST",
+            "/api/vacuum/settings",
+            json.dumps({"fanSpeed": "turbo", "mopIntensity": "medium"}).encode(),
+            {"Content-Type": "application/json"},
+        )
+        self.assertEqual(response.status, 200)
+        self.assertEqual(json.loads(body), {"ok": True, "settings": {"fanSpeed": "turbo", "mopIntensity": "medium"}})
+        self.assertEqual(FakeUpstream.posts, [
+            ("/api/services/vacuum/set_fan_speed", {"entity_id": "vacuum.roborock_q7_max", "fan_speed": "turbo"}),
+            ("/api/services/select/select_option", {"entity_id": "select.roborock_q7_max_mop_intensity", "option": "medium"}),
+        ])
+
+    def test_vacuum_settings_rejects_bad_values(self) -> None:
+        self.connect_home_assistant()
+        for bad in ({}, {"fanSpeed": "warp"}, {"mopIntensity": "soak"}, {"other": "x"}):
+            response, _ = self.request(
+                "POST",
+                "/api/vacuum/settings",
+                json.dumps(bad).encode(),
+                {"Content-Type": "application/json"},
+            )
+            self.assertEqual(response.status, 400, bad)
+        self.assertEqual(FakeUpstream.posts, [])
+
+    def test_vacuum_locate_beeps_roborock(self) -> None:
+        self.connect_home_assistant()
+        response, body = self.request("POST", "/api/vacuum/locate", b"{}", {"Content-Type": "application/json"})
+        self.assertEqual(response.status, 200)
+        self.assertEqual(json.loads(body), {"ok": True})
+        self.assertEqual(FakeUpstream.posts, [
+            ("/api/services/vacuum/locate", {"entity_id": "vacuum.roborock_q7_max"}),
+        ])
 
     def test_only_pictures_are_proxied(self) -> None:
         self.connect_home_assistant()

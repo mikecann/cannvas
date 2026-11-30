@@ -9,6 +9,20 @@ export type VacuumAction = "start" | "pause" | "return_to_base" | "clean_area";
 export const LIVING_ROOM_AND_KITCHEN = "living_room_kitchen";
 export const MAIN_BEDROOM_AND_ENSUITE = "main_bedroom_ensuite";
 export type VacuumAreaPreset = typeof LIVING_ROOM_AND_KITCHEN | typeof MAIN_BEDROOM_AND_ENSUITE;
+export const VACUUM_FAN_SPEEDS = [
+  { id: "quiet", label: "Quiet" },
+  { id: "balanced", label: "Balanced" },
+  { id: "turbo", label: "Turbo" },
+  { id: "max", label: "Max" },
+] as const;
+export type VacuumFanSpeed = (typeof VACUUM_FAN_SPEEDS)[number]["id"];
+export const VACUUM_MOP_INTENSITIES = [
+  { id: "off", label: "Off" },
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Med" },
+  { id: "high", label: "High" },
+] as const;
+export type VacuumMopIntensity = (typeof VACUUM_MOP_INTENSITIES)[number]["id"];
 /** Consumables with this many hours of use left, or fewer, are shown. */
 export const LOW_CONSUMABLE_HOURS = 10;
 
@@ -22,7 +36,12 @@ export type Vacuum = {
   error: string | null;
   battery: number | null;
   charging: boolean;
+  fanSpeed: string | null;
+  mopIntensity: string | null;
+  mopAttached: boolean;
+  waterBoxAttached: boolean;
   waterShortage: boolean;
+  currentRoom: string | null;
   cleaningMinutes: number | null;
   cleaningArea: number | null;
   lastClean: Date | null;
@@ -30,6 +49,17 @@ export type Vacuum = {
   mapVersion: string | null;
   consumables: Consumable[];
 };
+
+export type VacuumStatus = {
+  configured: boolean;
+  entities?: HomeAssistantEntity[];
+};
+
+export type VacuumState =
+  | { kind: "loading" }
+  | { kind: "error"; message: string }
+  | { kind: "ready"; configured: false; vacuum: null }
+  | { kind: "ready"; configured: true; vacuum: Vacuum | null };
 
 export type VacuumHeadline = { title: string; detail: string; tone: "ok" | "busy" | "problem" | "offline" };
 
@@ -84,6 +114,10 @@ export function vacuumFrom(entities: HomeAssistantEntity[], entityId = VACUUM): 
     const hoursLeft = hours(found);
     if (hoursLeft !== null) consumables.push({ key: id.slice(prefix.length, -"_time_left".length), hoursLeft });
   }
+  const fanSpeed = typeof vacuum.attributes.fan_speed === "string" && !isUnavailable({ state: vacuum.attributes.fan_speed })
+    ? vacuum.attributes.fan_speed.toLowerCase()
+    : null;
+  const mopIntensity = text("select", "mop_intensity")?.toLowerCase() ?? null;
   return {
     entityId,
     name: vacuum.name,
@@ -92,7 +126,12 @@ export function vacuumFrom(entities: HomeAssistantEntity[], entityId = VACUUM): 
     error: error && error !== "none" ? error : null,
     battery: numeric("sensor", "battery"),
     charging: text("binary_sensor", "charging") === "on",
+    fanSpeed,
+    mopIntensity,
+    mopAttached: text("binary_sensor", "mop_attached") === "on",
+    waterBoxAttached: text("binary_sensor", "water_box_attached") === "on",
     waterShortage: text("binary_sensor", "water_shortage") === "on",
+    currentRoom: text("sensor", "current_room"),
     cleaningMinutes: cleaningHours === null ? null : Math.round(cleaningHours * 60),
     cleaningArea: numeric("sensor", "cleaning_area"),
     lastClean: Number.isFinite(lastClean) ? new Date(lastClean) : null,
@@ -114,7 +153,8 @@ export function vacuumHeadline(vacuum: Vacuum): VacuumHeadline {
         vacuum.cleaningArea === null ? "" : `${vacuum.cleaningArea} m²`,
         vacuum.cleaningMinutes === null ? "" : `${vacuum.cleaningMinutes} min`,
       ].filter(Boolean).join(" · ");
-      return { title: "Cleaning", detail: progress ? `${progress} so far` : "On its way round", tone: "busy" };
+      const detail = [vacuum.currentRoom ?? "", progress ? `${progress} so far` : ""].filter(Boolean).join(" · ");
+      return { title: "Cleaning", detail: detail || "On its way round", tone: "busy" };
     }
     case "returning":
       return { title: "Returning to dock", detail: battery ? `Battery ${battery}` : "On its way home", tone: "busy" };

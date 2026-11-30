@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
+  Bot,
   CalendarDays,
   Cctv,
   CheckSquare2,
@@ -34,6 +35,7 @@ import { CarApp } from "./apps/CarApp";
 import { LightsApp } from "./apps/LightsApp";
 import { SolarApp } from "./apps/SolarApp";
 import { TodosApp } from "./apps/TodosApp";
+import { VacuumApp } from "./apps/VacuumApp";
 import { WhiteboardApp } from "./apps/WhiteboardApp";
 import { AppErrorBoundary } from "./components/AppErrorBoundary";
 import { ConfirmDialog } from "./components/ConfirmDialog";
@@ -66,6 +68,7 @@ type AppId =
   | "car"
   | "lights"
   | "retic"
+  | "vacuum"
   | "home-automation"
   | "sammy-tablets"
   | "sammy-cam"
@@ -88,6 +91,7 @@ const moreApps = [
   { id: "car" as const, label: "Car", description: "Battery and charging", icon: Car },
   { id: "lights" as const, label: "Lights", description: "Christmas lights outside", icon: Sparkles },
   { id: "retic" as const, label: "Retic", description: "Water the garden", icon: Droplets },
+  { id: "vacuum" as const, label: "Vacuum", description: "Floor plan and room cleans", icon: Bot },
   { id: "sammy-tablets" as const, label: "Sammy", description: "Tablet schedule", icon: Dog },
   { id: "sammy-cam" as const, label: "Sammy Cam", description: "Live view and last night", icon: Cctv },
   { id: "inventory" as const, label: "Inventory", description: "Find household items", icon: PackageSearch },
@@ -250,6 +254,7 @@ export function App() {
               {activeApp === "car" && <CarApp />}
               {activeApp === "lights" && <LightsApp />}
               {activeApp === "retic" && <ReticApp />}
+              {activeApp === "vacuum" && <VacuumApp />}
               {activeApp === "home-automation" && <HomeAutomationApp />}
               {activeApp === "sammy-tablets" && <SammyTabletTickerApp />}
               {activeApp === "sammy-cam" && <SammyCamApp />}
