@@ -528,8 +528,11 @@ class CannvasServerTest(unittest.TestCase):
         FakeUpstream.vacuum_has_rooms = True
         response, _ = self.action("vacuum.roborock_q7_max", "clean_area", preset="living_room_kitchen")
         self.assertEqual(response.status, 200)
+        response, _ = self.action("vacuum.roborock_q7_max", "clean_area", preset="main_bedroom_ensuite")
+        self.assertEqual(response.status, 200)
         self.assertEqual(FakeUpstream.posts, [
             ("/api/services/vacuum/clean_area", {"entity_id": "vacuum.roborock_q7_max", "cleaning_area_id": ["living_room", "kitchen"]}),
+            ("/api/services/vacuum/clean_area", {"entity_id": "vacuum.roborock_q7_max", "cleaning_area_id": ["bedroom"]}),
         ])
 
     def test_room_cleans_only_use_the_presets(self) -> None:
