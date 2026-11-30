@@ -6,6 +6,7 @@ import { classifySwipe, type Swipe } from "../lib/swipe";
 import { useMinuteClock } from "../lib/useMinuteClock";
 import { useSolar } from "../lib/useSolar";
 import { CarHomeWidget } from "./CarApp";
+import { VacuumHomeWidget } from "./VacuumApp";
 import { CalendarHomeWidget } from "./display/CalendarHomeWidget";
 import { FilmingBanner } from "./display/FilmingBanner";
 import { IdleVideo, type IdleVideoHandle } from "./display/IdleVideo";
@@ -25,6 +26,7 @@ export function DisplayApp({
   onOpenWeather,
   onOpenSolar,
   onOpenCar,
+  onOpenVacuum,
 }: {
   displaySession: number;
   onActivity: () => void;
@@ -33,6 +35,7 @@ export function DisplayApp({
   onOpenWeather: () => void;
   onOpenSolar: () => void;
   onOpenCar: () => void;
+  onOpenVacuum: () => void;
 }) {
   const [videoAudio, setVideoAudio] = useState(() => ({ session: displaySession, muted: true }));
   const [videoPlayable, setVideoPlayable] = useState(false);
@@ -75,10 +78,11 @@ export function DisplayApp({
 
       <div className="display-widgets">
         <LightsHomeWidget onActivity={onActivity} />
-        {/* Solar and car readouts sit in one row above the weather. */}
+        {/* Solar, car and active vacuum readouts sit in one row above the weather. */}
         <div className="power-home-widgets">
           <SolarHomeWidget onOpen={onOpenSolar} />
           <CarHomeWidget onOpen={onOpenCar} />
+          <VacuumHomeWidget onOpen={onOpenVacuum} />
         </div>
         <WeatherWidget onOpen={onOpenWeather} />
         <NewsWidget />

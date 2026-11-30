@@ -75,6 +75,7 @@ export function vacuumErrorState(
 }
 
 export type VacuumHeadline = { title: string; detail: string; tone: "ok" | "busy" | "problem" | "offline" };
+export type VacuumHomeBadge = { label: string; tone: "busy" | "problem" };
 
 const CONSUMABLES: Record<string, { name: string; verb: string }> = {
   main_brush: { name: "Main brush", verb: "replace" },
@@ -180,6 +181,28 @@ export function vacuumHeadline(vacuum: Vacuum): VacuumHeadline {
       return { title: "Idle", detail: "Stopped away from the dock", tone: "ok" };
     default:
       return { title: humanize(vacuum.state), detail: vacuum.status ? humanize(vacuum.status) : "", tone: "ok" };
+  }
+}
+
+/** Badge for the idle Home screen: only shown while the vacuum is active or needs rescuing. */
+export function vacuumHomeBadge(vacuum: Vacuum): VacuumHomeBadge | null {
+  switch (vacuum.state) {
+    case "error":
+      return {
+        label: vacuum.error ? `Vacuum · ${humanize(vacuum.error)}` : "Vacuum stuck",
+        tone: "problem",
+      };
+    case "cleaning":
+      return {
+        label: vacuum.currentRoom ? `Cleaning ${vacuum.currentRoom}` : "Vacuum cleaning",
+        tone: "busy",
+      };
+    case "returning":
+      return { label: "Returning to dock", tone: "busy" };
+    case "paused":
+      return { label: "Vacuum paused", tone: "problem" };
+    default:
+      return null;
   }
 }
 

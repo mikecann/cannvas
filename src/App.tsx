@@ -260,7 +260,7 @@ export function App() {
               {activeApp === "sammy-cam" && <SammyCamApp />}
               {activeApp === "admin" && <AdminApp />}
               {activeApp === "inventory" && <KioskInventoryApp />}
-              {activeApp === "display" && <DisplayApp displaySession={displaySession} onActivity={resetIdleTimer} onWake={wake} onOpenCalendar={() => openApp("calendar")} onOpenWeather={() => openApp("weather")} onOpenSolar={() => openApp("solar")} onOpenCar={() => openApp("car")} />}
+              {activeApp === "display" && <DisplayApp displaySession={displaySession} onActivity={resetIdleTimer} onWake={wake} onOpenCalendar={() => openApp("calendar")} onOpenWeather={() => openApp("weather")} onOpenSolar={() => openApp("solar")} onOpenCar={() => openApp("car")} onOpenVacuum={() => openApp("vacuum")} />}
             </Suspense>
           </AppErrorBoundary>
         )}
