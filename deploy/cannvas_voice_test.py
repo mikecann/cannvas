@@ -661,6 +661,20 @@ class SecondChanceTest(unittest.TestCase):
         self.listener.agent.handle.assert_called_once_with("lights off")
         self.assertFalse(self.listener.listen_requested.is_set())
 
+    def test_silence_or_a_noise_goes_idle_instead_of_listening_again(self) -> None:
+        # A cough or a bang after the wake word transcribes as nothing. That is
+        # no request, but it isn't a repeated wake phrase either: listening
+        # again would chime after every noise.
+        for heard in ("", " ", "."):
+            with self.subTest(heard=heard):
+                self.listener.listen_requested.clear()
+                self.listener.agent.handle.reset_mock()
+                self.listener.transcribe.return_value = heard
+                self.listener.respond(b"audio")
+                self.listener.agent.handle.assert_not_called()
+                self.assertFalse(self.listener.listen_requested.is_set(), "a blank transcript listened again")
+                self.listener.events.phase.assert_called_with("idle")
+
     def test_words_so_far_show_only_for_the_current_request(self) -> None:
         self.listener.transcribe.return_value = "Hey Jarvis, turn the"
         self.listener.request_id = 3
