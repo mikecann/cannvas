@@ -220,7 +220,10 @@ export const use = internalMutation({
           ? "Approved. Chef is building it, and emails you when it's ready to check."
           : "Approved. It's in the queue for when you're back at your desk.";
       } else if (link.action === "reject") {
-        await feedback.items.review(ctx, { itemId: asItemId(link.itemId!), approve: false, reviewerId: CHEF_ADMIN_ID });
+        // Chef leaves a request that has stopped waiting alone and just says
+        // where it is, so check it really was rejected before saying so.
+        const state = await feedback.items.review(ctx, { itemId: asItemId(link.itemId!), approve: false, reviewerId: CHEF_ADMIN_ID });
+        if (state !== "rejected") return { ok: false, message: `Chef refused: the request isn't waiting for approval any more (it's ${state}).` };
         outcome = "Rejected.";
       } else {
         if (!args.diffHash) return { ok: false, message: "Open the link from the email and press Ship it there." };

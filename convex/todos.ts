@@ -300,19 +300,28 @@ export const listDadOutsideGoogleList = internalQuery({
   },
 });
 
+/**
+ * Which of these Google tasks are linked to a to-do still on the wall. Looked
+ * up one by one: linked rows are only ever soft-deleted, so once a list had
+ * over 500 links, the first 500 no longer covered the ones a poll asked about
+ * and the deletion limit stopped counting them.
+ */
 export const listActiveGoogleTaskIds = internalQuery({
-  args: { googleTaskListId: v.string() },
+  args: { googleTaskListId: v.string(), googleTaskIds: v.array(v.string()) },
   returns: v.array(v.string()),
   handler: async (ctx, args) => {
-    const linked = await ctx.db
-      .query("todos")
-      .withIndex("by_google_task_list_id_and_google_task_id", (q) =>
-        q.eq("googleTaskListId", args.googleTaskListId),
-      )
-      .take(500);
-    return linked.flatMap((row) =>
-      row.deletedAt === undefined && row.googleTaskId ? [row.googleTaskId] : [],
-    );
+    const active: string[] = [];
+    for (const googleTaskId of new Set(args.googleTaskIds)) {
+      // The same row upsertFromGoogle acts on.
+      const linked = await ctx.db
+        .query("todos")
+        .withIndex("by_google_task_list_id_and_google_task_id", (q) =>
+          q.eq("googleTaskListId", args.googleTaskListId).eq("googleTaskId", googleTaskId),
+        )
+        .first();
+      if (linked && linked.deletedAt === undefined) active.push(googleTaskId);
+    }
+    return active;
   },
 });
 
@@ -417,7 +426,10 @@ export const upsertFromGoogle = internalMutation({
       .withIndex("by_google_task_list_id_and_google_task_id", (q) =>
         q.eq("googleTaskListId", args.googleTaskListId).eq("googleTaskId", args.googleTaskId),
       )
-      .unique();
+      // Not unique(): a poll can import a task a push has just created, before
+      // markSynced links it, leaving two rows on one task. unique() would then
+      // throw on every poll that sees the task, and stop Google sync for good.
+      .first();
     const googleUpdated = Date.parse(args.googleUpdatedAt);
 
     if (args.deleted) {
