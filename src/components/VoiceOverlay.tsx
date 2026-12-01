@@ -38,8 +38,10 @@ export function VoiceOverlay(handlers: VoiceHandlers) {
       className={`voice-overlay voice-${phase}`}
       role="status"
       aria-live="polite"
-      onPointerDown={(event) => {
-        // A touch on the card stops the reply and puts it away.
+      onClick={(event) => {
+        // A touch on the card stops the reply and puts it away. On click, not
+        // pointerdown: gone before the finger lifts, the card let the tap land
+        // on whatever was under it (the weather, or the lights buttons).
         if ((event.target as HTMLElement).closest("button")) return;
         cancel();
         setHidden(true);
