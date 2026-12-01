@@ -115,7 +115,8 @@ class RejectRedirects(HTTPRedirectHandler):
 
 _INVENTORY_OPENER = build_opener(HTTPSHandler(), RejectRedirects())
 _HOME_ASSISTANT_OPENER = build_opener(RejectRedirects())
-_VIDEO_OPENER = build_opener()
+# Bruce never redirects, so something that does isn't Bruce.
+_VIDEO_OPENER = build_opener(RejectRedirects())
 _VOICE_OPENER = build_opener(RejectRedirects())
 _OPEN_METEO_OPENER = build_opener(HTTPSHandler(), RejectRedirects())
 # How long the page waits before reconnecting to a voice service that is down.
@@ -413,7 +414,7 @@ def in_kilo(state: dict[str, Any]) -> float | None:
 
 
 _SOLAR_LOCK = Lock()
-_SOLAR_CACHE: dict[str, Any] = {"key": None, "points": {}, "fetched_at": 0.0, "fetched_until": None}
+_SOLAR_CACHE: dict[str, Any] = {"key": None, "points": {}, "fetched_at": 0.0, "fetched_until": None, "failed_at": float("-inf")}
 
 
 def number(value: Any) -> float | None:
@@ -479,21 +480,33 @@ def refresh_solar_history(config: dict[str, str], now: datetime) -> dict[str, Po
     key = (day, config["url"])
     with _SOLAR_LOCK:
         cache = dict(_SOLAR_CACHE)
-    if cache["key"] != key:
-        midnight = datetime.combine(day, datetime.min.time(), SOLAR_ZONE)
-        points = solar_history(config, midnight, now)
+    # After a failed fetch, ask again once a TTL has passed, not on every request.
+    due = time.monotonic() - cache["failed_at"] >= SOLAR_HISTORY_TTL
+    try:
+        if cache["key"] != key:
+            if due:
+                midnight = datetime.combine(day, datetime.min.time(), SOLAR_ZONE)
+                points = solar_history(config, midnight, now)
+                with _SOLAR_LOCK:
+                    _SOLAR_CACHE.update(key=key, points=points, fetched_at=time.monotonic(), fetched_until=now)
+        elif due and time.monotonic() - cache["fetched_at"] >= SOLAR_HISTORY_TTL:
+            fresh = solar_history(config, cache["fetched_until"], now)
+            with _SOLAR_LOCK:
+                if _SOLAR_CACHE["key"] == key:
+                    for name, rows in fresh.items():
+                        series = _SOLAR_CACHE["points"].setdefault(name, [])
+                        last = series[-1][0] if series else 0
+                        series.extend(row for row in rows if row[0] > last)
+                    _SOLAR_CACHE.update(fetched_at=time.monotonic(), fetched_until=now)
+    except Exception as error:
+        # The live numbers still go out (they come from /api/states); the
+        # graphs fill in once the history answers again.
+        print(f"cannvas server: solar history failed: {type(error).__name__}", flush=True)
         with _SOLAR_LOCK:
-            _SOLAR_CACHE.update(key=key, points=points, fetched_at=time.monotonic(), fetched_until=now)
-    elif time.monotonic() - cache["fetched_at"] >= SOLAR_HISTORY_TTL:
-        fresh = solar_history(config, cache["fetched_until"], now)
-        with _SOLAR_LOCK:
-            if _SOLAR_CACHE["key"] == key:
-                for name, rows in fresh.items():
-                    series = _SOLAR_CACHE["points"].setdefault(name, [])
-                    last = series[-1][0] if series else 0
-                    series.extend(row for row in rows if row[0] > last)
-                _SOLAR_CACHE.update(fetched_at=time.monotonic(), fetched_until=now)
+            _SOLAR_CACHE["failed_at"] = time.monotonic()
     with _SOLAR_LOCK:
+        if _SOLAR_CACHE["key"] != key:
+            return {}
         return {name: list(rows) for name, rows in _SOLAR_CACHE["points"].items()}
 
 
@@ -1417,6 +1430,11 @@ class CannvasHandler(SimpleHTTPRequestHandler):
                 if value := response.headers.get(header):
                     self.send_header(header, value)
             self.send_header("Cache-Control", "no-store" if suffix.endswith("/") else "private, max-age=3600")
+            # Bruce's files are served from the kiosk's own origin. Whatever
+            # comes back (a listing, or a page from something posing as
+            # Bruce), it must never run as the kiosk and reach its API.
+            self.send_header("Content-Security-Policy", "sandbox")
+            self.send_header("X-Content-Type-Options", "nosniff")
             self.end_headers()
             if not include_body:
                 return
@@ -2123,6 +2141,10 @@ class CannvasHandler(SimpleHTTPRequestHandler):
 
 class CannvasServer(ThreadingHTTPServer):
     daemon_threads = True
+    # The kiosk polls several routes at once. socketserver's default backlog
+    # of 5 makes macOS reset the rest (the concurrent heartbeat test) and
+    # makes Linux drop their SYNs, costing a second's retry.
+    request_queue_size = 64
 
     def handle_error(self, request: Any, client_address: Any) -> None:
         # Clients hang up mid-response all the time (video seeks, reloads).

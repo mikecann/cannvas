@@ -1170,10 +1170,13 @@ class Voice:
             self.events.phase("thinking")
             heard = self.transcribe(audio) if heard is None else heard
             transcribed = time.monotonic()
+            # A cough or a bang transcribes as nothing. That's no repeated wake
+            # phrase, so it goes idle below rather than chiming again.
+            said_something = bool(heard.strip(" .,!?"))
             # Someone who missed the chime says the wake phrase again, and that
             # shouldn't count as a request. Listen again with a fresh chime instead.
             heard = without_wake_name(heard)
-            if not heard.strip(" .,!?"):
+            if said_something and not heard.strip(" .,!?"):
                 log("heard only the wake phrase, listening again")
                 self.events.phase("idle")
                 self.listen_requested.set()

@@ -127,6 +127,7 @@ class FakeUpstream(BaseHTTPRequestHandler):
     map_type = "image/png"
     camera_works = False
     vacuum_has_rooms = False
+    history_fails = False
     home = (-33.65432, 115.34567)
 
     def date_time_string(self, timestamp: float | None = None) -> str:
@@ -192,7 +193,10 @@ class FakeUpstream(BaseHTTPRequestHandler):
             else:
                 self.reply(200, json.dumps(state).encode(), "application/json")
         elif self.path.startswith("/api/history/"):
-            self.reply(200, b"[]", "application/json")
+            if FakeUpstream.history_fails:
+                self.reply(500, b"{}", "application/json")
+            else:
+                self.reply(200, b"[]", "application/json")
         elif self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", FakeUpstream.redirect_to)
@@ -295,6 +299,7 @@ class CannvasServerTest(unittest.TestCase):
         FakeUpstream.map_type = "image/png"
         FakeUpstream.camera_works = False
         FakeUpstream.vacuum_has_rooms = False
+        FakeUpstream.history_fails = False
         self.module._VIDEO_DOWN_UNTIL = 0.0
         self.module.VIDEO_URL = self.upstream_url
         self.module.VOICE_URL = self.voice_url
@@ -402,6 +407,21 @@ class CannvasServerTest(unittest.TestCase):
         self.assertEqual(value["status"], "Normal")
         state_requests = [path for path, _ in FakeUpstream.requests if path.startswith("/api/states")]
         self.assertEqual(state_requests, ["/api/states"])
+
+    def test_solar_still_answers_when_history_fails(self) -> None:
+        (self.temp / "home-assistant.json").write_text(json.dumps({"url": self.upstream_url, "token": "t" * 40}))
+        self.module._SOLAR_CACHE.update(key=None, failed_at=float("-inf"))
+        FakeUpstream.history_fails = True
+        try:
+            for _ in range(2):
+                response, body = self.request("GET", "/api/solar")
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.loads(body)["now"]["solarKw"], 2.5)
+            # The second request doesn't ask for the history again straight away.
+            history = [path for path, _ in FakeUpstream.requests if path.startswith("/api/history/")]
+            self.assertEqual(len(history), 1)
+        finally:
+            self.module._SOLAR_CACHE.update(key=None, failed_at=float("-inf"))
 
     def test_solar_includes_forecast_in_kilowatts(self) -> None:
         (self.temp / "home-assistant.json").write_text(json.dumps({"url": self.upstream_url, "token": "t" * 40}))
@@ -1239,6 +1259,19 @@ class CannvasServerTest(unittest.TestCase):
         response, body = self.request("GET", "/videos/clip.mp4")
         self.assertEqual(response.status, 200)
         self.assertEqual(body, b"video-bytes")
+
+    def test_video_proxy_never_runs_as_the_kiosk(self) -> None:
+        for path in ("/videos/clip.mp4", "/videos/"):
+            response, _ = self.request("GET", path)
+            self.assertEqual(response.status, 200)
+            self.assertEqual(response.getheader("Content-Security-Policy"), "sandbox", path)
+            self.assertEqual(response.getheader("X-Content-Type-Options"), "nosniff", path)
+
+    def test_video_proxy_does_not_follow_redirects(self) -> None:
+        FakeUpstream.redirect_to = f"{self.upstream_url}/stolen"
+        response, _ = self.request("GET", "/videos/redirect")
+        self.assertEqual(response.status, 302)
+        self.assertNotIn("/stolen", [path for path, _ in FakeUpstream.requests])
 
     def test_video_416_keeps_content_range(self) -> None:
         response, _ = self.request("GET", "/videos/range.mp4", headers={"Range": "bytes=5000-"})

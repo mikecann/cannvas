@@ -266,10 +266,10 @@ The list is in `RETIC_ZONES` in `deploy/cannvas-server`.
 
 Everything else lives in the Home Assistant package
 [`deploy/home-assistant/retic.yaml`](deploy/home-assistant/retic.yaml). Copy
-it to `/config/packages/` and load packages from `configuration.yaml`. Add the
-watering days to Home Assistant's `secrets.yaml` first, as ISO weekdays
-(`retic_watering_days: [2, 5]` is Tuesday and Friday). Without that secret
-Home Assistant won't load its configuration.
+it to `/config/packages/` and load packages from `configuration.yaml`. Add
+`retic_open_meteo_url` to Home Assistant's `secrets.yaml` first (the top of the
+package shows the address, with your own rounded location). Without that
+secret Home Assistant won't load its configuration.
 
 - **Master switch.** `input_boolean.retic_enabled` is the big switch at the top
   of the app. Turning it off stops any run and closes every zone. While it's off,
