@@ -535,6 +535,20 @@ Node tests, and so does CI. To run them on their own:
 pnpm test:server
 ```
 
+### Click-through tests
+
+`pnpm test:flows` taps through the wall in a headless Chromium at the TV's
+1080x1920: the home screen, the living room and Christmas lights, Home
+controls, the car, the retic schedule, the whiteboard, to-dos, the calendar and
+voice replies. They never touch the house or a real backend.
+[`tests/flows/house.ts`](tests/flows/house.ts) answers everything the page asks
+the Pi, and [`tests/flows/fake/convexReact.tsx`](tests/flows/fake/convexReact.tsx)
+stands in for Convex. `pnpm flows:capture` also saves a screenshot of each step
+to `flow-screens/`.
+
+They need Playwright's Chromium (`pnpm exec playwright install chromium`) and
+take a few minutes, so CI doesn't run them.
+
 ### Installing the system pieces
 
 The deploy script only ships the app. The units and helper scripts are
@@ -766,6 +780,7 @@ not committed to this repository.
 pnpm dev                # Run the app locally
 pnpm typecheck          # Check the TypeScript code
 pnpm test               # Run the regression tests
+pnpm test:flows         # Tap through the wall's main journeys in Chromium
 pnpm build              # Build the touchscreen into dist/ (never publish this)
 pnpm build:mirror       # Build the touchscreen against the production backend
 pnpm build:public       # Build the public website into dist-public/

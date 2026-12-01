@@ -1,0 +1,84 @@
+import { openApp, startCannvas, touch } from "./cannvas";
+import { expect, flow } from "./flow";
+
+flow("F", "Changing the retic schedule, with stray touches", async ({ page, step }) => {
+  const app = await startCannvas(page);
+  const { house } = app;
+  await openApp(page, "Retic");
+  const editor = page.getByRole("dialog", { name: "Change the schedule" });
+  const starts = editor.locator(".retic-edit-start").filter({ hasText: "Starts" });
+  // The dimmed edge of the screen above the dialog, where a sleeve brushes past.
+  const strayTouch = () => touch(page, { x: 540, y: 40 });
+
+  await step("F-01-retic", "Garden watering", "The retic page: what the schedule will do next, the rain, and a button per zone.", async () => {
+    await expect(page.getByRole("heading", { name: "Garden watering" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Water Front grass for 10 minutes" })).toBeEnabled();
+    await expect(page.getByRole("switch", { name: "Retic master switch" })).toHaveAttribute("aria-checked", "true");
+  });
+
+  await page.getByRole("button", { name: "Change the schedule" }).click();
+  await step("F-02-editor", "Change the schedule", "Auto at 6:00 am on the Normal level, watering all five zones.", async () => {
+    await expect(editor.getByRole("radio", { name: "Auto" })).toHaveAttribute("aria-checked", "true");
+    await expect(starts).toContainText("6:00 am");
+    await expect(editor.getByRole("button", { name: "Save" })).toBeDisabled();
+  });
+
+  await starts.getByRole("button", { name: "Later" }).click();
+  await starts.getByRole("button", { name: "Later" }).click();
+  await editor.getByRole("radio", { name: "Manual" }).click();
+  await editor.getByRole("button", { name: "Start again" }).click();
+  await editor.getByRole("button", { name: "Front grass for 10 minutes" }).click();
+  await editor.getByRole("button", { name: "Back grass right for 15 minutes" }).click();
+  await step("F-03-edited", "A new schedule", "Manual at 6:30 am: the front grass for 10 minutes, then the back grass for 15.", async () => {
+    await expect(starts).toContainText("6:30 am");
+    await expect(editor.getByText(/^2 zones, 25 min, done about 6:55 am/)).toBeVisible();
+    await expect(editor.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  // Before #90 a touch on the dimmed backdrop threw the edits away.
+  await strayTouch();
+  await step("F-04-stray-touch", "A stray touch keeps the edits", "Someone brushes the screen outside the dialog. The editor stays open with every change.", async () => {
+    await expect(editor).toBeVisible();
+    await expect(starts).toContainText("6:30 am");
+    await expect(editor.getByText(/^2 zones, 25 min/)).toBeVisible();
+  });
+
+  const saving = house.hold("/api/retic/schedule");
+  await editor.getByRole("button", { name: "Save" }).click();
+  await saving.arrived;
+  await strayTouch();
+  await step("F-05-saving", "Saving, and another stray touch", "While Home Assistant saves, nothing can be changed, and a touch outside doesn't close it mid-save.", async () => {
+    await expect(editor.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    await expect(editor.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  });
+
+  saving.release();
+  await step("F-06-saved", "Saved", "Home Assistant has the new schedule, so the editor closes by itself.", async () => {
+    await expect(editor).toBeHidden();
+    expect(house.sent("/api/retic/schedule")).toEqual([{
+      start: "06:30",
+      everyDays: 2,
+      mode: "fixed",
+      level: "normal",
+      zones: [
+        { entityId: "valve.retic_front_grass", minutes: 10 },
+        { entityId: "valve.retic_back_grass_right", minutes: 15 },
+      ],
+    }]);
+  });
+
+  await page.getByRole("button", { name: "How the schedule works" }).click();
+  const info = page.getByRole("dialog", { name: "Every 2 days at 6:30 am" });
+  await step("F-07-how-it-works", "How the schedule works", "The schedule's own explanation now reads from the new settings.", async () => {
+    await expect(info).toContainText("then back grass right for 15 min");
+    await expect(info).toContainText("25 min in all.");
+  });
+
+  // Just reading, so a touch outside does close it.
+  await strayTouch();
+  await step("F-08-info-closed", "A touch outside closes the explanation", "Nothing to lose here, so a touch outside puts it away.", async () => {
+    await expect(info).toBeHidden();
+  });
+
+  await app.expectNoSurprises();
+});

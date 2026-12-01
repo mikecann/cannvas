@@ -11,3 +11,6 @@ coverage/
 tmp/
 __pycache__/
 .claude/worktrees/
+flow-screens/
+test-results/
+playwright-report/
