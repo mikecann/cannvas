@@ -448,7 +448,9 @@ function ScheduleInfo({ retic, rain, refresh, startEditing, onClose }: {
   const names = new Map((retic.zones ?? []).map(({ entityId, name }) => [entityId, name]));
   const order = schedule?.zones ?? [];
   return (
-    <div className="dialog-backdrop" role="presentation" onPointerDown={onClose}>
+    // The editor has its own Cancel, so a stray touch can't throw away a draft
+    // or close it mid-save (DialogBackdrop leaves forms the same way).
+    <div className="dialog-backdrop" role="presentation" onPointerDown={editing ? undefined : onClose}>
       <section className={`dialog-card retic-info-card${editing ? " editing" : ""}`} role="dialog" aria-modal="true" aria-labelledby="retic-info-title" onPointerDown={(event) => event.stopPropagation()}>
         {editing ? <ScheduleEditor retic={retic} refresh={refresh} onDone={startEditing ? onClose : () => setEditing(false)} /> : (
           <>

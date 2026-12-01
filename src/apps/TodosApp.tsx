@@ -43,7 +43,8 @@ export function TodosApp() {
   const [confirmClearFinished, setConfirmClearFinished] = useState(false);
   const [clearing, setClearing] = useState(false);
   // A quick double tap would toggle twice and land back where it started.
-  const [toggling, setToggling] = useState<ReadonlySet<string>>(() => new Set());
+  // Each to-do being saved, and whether it was ticked or unticked.
+  const [toggling, setToggling] = useState<ReadonlyMap<string, boolean>>(() => new Map());
   const openCount = todos.filter((todo) => !todo.completed).length;
   const completedCount = todos.length - openCount;
   const editingTodo = todos.find((todo) => todo.id === editingId);
@@ -100,7 +101,7 @@ export function TodosApp() {
 
   const toggle = async (todo: Todo) => {
     if (toggling.has(todo.id)) return;
-    setToggling((current) => new Set(current).add(todo.id));
+    setToggling((current) => new Map(current).set(todo.id, !todo.completed));
     setListError("");
     try {
       await toggleTodo(todo.id);
@@ -108,7 +109,7 @@ export function TodosApp() {
       setListError(`Couldn't update "${todo.title}". ${errorText(error, "Try again in a moment.")}`);
     } finally {
       setToggling((current) => {
-        const next = new Set(current);
+        const next = new Map(current);
         next.delete(todo.id);
         return next;
       });
@@ -168,10 +169,14 @@ export function TodosApp() {
                 <button className="todo-person-add" onClick={() => openAdd(person.id)} aria-label={`Add a to-do for ${person.name}`}><Plus /></button>
               </header>
               <div className="todo-list">
-                {personTodos.map((todo) => (
-                  <article className={todo.completed ? "todo-card completed" : "todo-card"} key={todo.id}>
-                    <button className="todo-check" onClick={() => void toggle(todo)} disabled={toggling.has(todo.id)} aria-label={`${todo.completed ? "Reopen" : "Finish"} ${todo.title}`} aria-pressed={todo.completed}>
-                      {todo.completed && <Check strokeWidth={4} />}
+                {personTodos.map((todo) => {
+                  // Show the tick at once while Convex saves it. It goes back by
+                  // itself if the save fails, as the saved to-do never changed.
+                  const completed = toggling.get(todo.id) ?? todo.completed;
+                  return (
+                  <article className={completed ? "todo-card completed" : "todo-card"} key={todo.id}>
+                    <button className="todo-check" onClick={() => void toggle(todo)} disabled={toggling.has(todo.id)} aria-label={`${completed ? "Reopen" : "Finish"} ${todo.title}`} aria-pressed={completed}>
+                      {completed && <Check strokeWidth={4} />}
                     </button>
                     <div className="todo-copy">
                       <strong>{todo.title}</strong>
@@ -184,7 +189,8 @@ export function TodosApp() {
                       <button onClick={() => openEdit(todo)} aria-label={`Edit ${todo.title}`}><Pencil /></button>
                     </div>
                   </article>
-                ))}
+                  );
+                })}
                 {personTodos.length === 0 && <div className="todo-empty"><Check /><span>All clear</span></div>}
               </div>
             </section>

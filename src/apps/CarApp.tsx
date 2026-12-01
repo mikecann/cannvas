@@ -203,15 +203,21 @@ const CAR_PENDING_LIMIT_MS = 10_000;
 export function CarCharging({ car: shared }: { car?: ReturnType<typeof useCar> } = {}) {
   const own = useCar(5000, { enabled: !shared });
   const { state, refresh } = shared ?? own;
-  const [pending, setPending] = useState<CarMode | null>(null);
+  // The mode being set, and for a boost its target: picking a new target while
+  // already boosting must wait for the new target, not the unchanged mode.
+  const [pending, setPending] = useState<{ mode: CarMode; target?: number } | null>(null);
+  // The choice Home Assistant has taken. Until then the car's old state can't
+  // clear the spinner (boosting again to the same target already matches it).
+  const [accepted, setAccepted] = useState<typeof pending>(null);
   const [error, setError] = useState<string | null>(null);
   const [boostOpen, setBoostOpen] = useState(false);
   const timer = useRef<number | undefined>(undefined);
   const car = state.kind === "ready" ? state.car : null;
 
   useEffect(() => {
-    if (pending && car?.mode === pending) setPending(null);
-  }, [pending, car?.mode]);
+    if (!pending || accepted !== pending || car?.mode !== pending.mode) return;
+    if (pending.target == null || (car.boostTarget != null && Math.round(car.boostTarget) === pending.target)) setPending(null);
+  }, [pending, accepted, car?.mode, car?.boostTarget]);
   useEffect(() => () => window.clearTimeout(timer.current), []);
 
   if (state.kind === "loading" || (car && !car.configured)) return null;
@@ -221,7 +227,8 @@ export function CarCharging({ car: shared }: { car?: ReturnType<typeof useCar> }
   async function choose(mode: CarMode, target?: number) {
     setBoostOpen(false);
     setError(null);
-    setPending(mode);
+    const choice = { mode, target };
+    setPending(choice);
     window.clearTimeout(timer.current);
     try {
       await readJsonResponse(await fetch("/api/car/mode", {
@@ -230,21 +237,25 @@ export function CarCharging({ car: shared }: { car?: ReturnType<typeof useCar> }
         body: JSON.stringify(target == null ? { mode } : { mode, target }),
         signal: AbortSignal.timeout(CAR_PENDING_LIMIT_MS),
       }), "Home Assistant didn't answer");
+      setAccepted(choice);
       void refresh();
       timer.current = window.setTimeout(() => {
         setPending((current) => {
-          if (current === mode) setError("Home Assistant didn't change the charging mode. Try again.");
-          return current === mode ? null : current;
+          if (current === choice) setError("Home Assistant didn't change the charging mode. Try again.");
+          return current === choice ? null : current;
         });
       }, CAR_PENDING_LIMIT_MS);
     } catch (requestError) {
-      setError(requestError instanceof DOMException ? "Home Assistant didn't answer" : errorText(requestError, "Home Assistant didn't answer"));
-      setPending(null);
+      const message = requestError instanceof DOMException ? "Home Assistant didn't answer" : errorText(requestError, "Home Assistant didn't answer");
+      setPending((current) => {
+        if (current === choice) setError(message);
+        return current === choice ? null : current;
+      });
     }
   }
 
   const headline = carHeadline(car);
-  const selected = pending ?? car.mode;
+  const selected = pending?.mode ?? car.mode;
   const totals = [
     car.todayKwh != null ? `${formatKwh(car.todayKwh)} today` : null,
     car.monthKwh != null ? `${formatKwh(car.monthKwh)} this month` : null,
@@ -269,7 +280,7 @@ export function CarCharging({ car: shared }: { car?: ReturnType<typeof useCar> }
             // Boost always asks how far, even while boosting, so the target can change.
             onClick={() => (mode === "boost" ? setBoostOpen(true) : selected !== mode && void choose(mode))}
           >
-            {pending === mode ? <LoaderCircle className="spin" aria-hidden="true" /> : CAR_MODE_ICONS[mode]}
+            {pending?.mode === mode ? <LoaderCircle className="spin" aria-hidden="true" /> : CAR_MODE_ICONS[mode]}
             {label}
           </button>
         ))}

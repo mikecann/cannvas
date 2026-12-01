@@ -18,7 +18,7 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { scheduleHomeActionRefresh } from "../lib/actionTiming";
 import {
   CONTROL_DOMAINS,
@@ -49,6 +49,7 @@ import { HomeNetworkSection } from "./home/HomeNetworkSection";
 import { HomeSettingsDialog } from "./home/HomeSettingsDialog";
 
 const STATUS_REFRESH_MS = 15_000;
+const ACTION_ERROR_MS = 10_000;
 // UniFi rates are live numbers, but the Pi only needs to ask every few seconds.
 const NETWORK_REFRESH_MS = 4_000;
 
@@ -100,6 +101,11 @@ export function HomeAutomationApp() {
   const [status, setStatus] = useState<HomeAssistantStatus | null>(null);
   const [network, setNetwork] = useState<NetworkStatus | undefined>(undefined);
   const [error, setError] = useState("");
+  // Kept apart from `error`, which the next good poll clears at once. It
+  // stays long enough to read, then goes, as the card already shows the truth.
+  const [actionError, setActionError] = useState("");
+  const actionErrorTimer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(actionErrorTimer.current), []);
   const [filter, setFilter] = useState<ControlFilter>("all");
   const [showUnavailable, setShowUnavailable] = useState(false);
   const [pending, setPending] = useState<Set<string>>(() => new Set());
@@ -156,6 +162,8 @@ export function HomeAutomationApp() {
     const action = controlAction(entity);
     const routine = isRoutine(entity);
     let deferPendingRelease = false;
+    window.clearTimeout(actionErrorTimer.current);
+    setActionError("");
     setPending((current) => new Set(current).add(entity.entityId));
     // Scenes and scripts report their last-run time instead of an on/off state,
     // so only optimistic-update controls that behave like switches.
@@ -180,7 +188,17 @@ export function HomeAutomationApp() {
         releasePending: () => releasePending(entity.entityId),
       });
     } catch (requestError) {
-      setError(errorText(requestError, "The control did not respond"));
+      setActionError(errorText(requestError, "The control did not respond"));
+      window.clearTimeout(actionErrorTimer.current);
+      actionErrorTimer.current = window.setTimeout(() => setActionError(""), ACTION_ERROR_MS);
+      // Undo the optimistic switch: if Home Assistant is down, the refresh
+      // fails too and would leave the card showing the tap as done.
+      if (!routine) {
+        setStatus((current) => current ? {
+          ...current,
+          entities: current.entities?.map((item) => item.entityId === entity.entityId ? { ...item, state: entity.state } : item),
+        } : current);
+      }
       void refresh();
     } finally {
       if (!deferPendingRelease) releasePending(entity.entityId);
@@ -276,7 +294,7 @@ export function HomeAutomationApp() {
           </div>
         )}
 
-        {error && <div className="home-error" role="alert"><WifiOff /><span><strong>Home Assistant needs attention</strong>{error}</span></div>}
+        {(error || actionError) && <div className="home-error" role="alert"><WifiOff /><span><strong>Home Assistant needs attention</strong>{error || actionError}</span></div>}
       </div>
 
       {showSettings && (
