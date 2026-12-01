@@ -302,7 +302,8 @@ export const listDadOutsideGoogleList = internalQuery({
 });
 
 /**
- * Which of these Google tasks are linked to a to-do still on the wall. Looked
+ * Which of these Google tasks are linked to a Dad to-do still on the wall, so
+ * their deletion would take it off (googleDeletionHides). Looked
  * up one by one: linked rows are only ever soft-deleted, so once a list had
  * over 500 links, the first 500 no longer covered the ones a poll asked about
  * and the deletion limit stopped counting them.
