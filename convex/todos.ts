@@ -4,6 +4,7 @@ import type { Doc } from "./_generated/dataModel";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { deviceMutation, deviceQuery } from "./fluent";
 import { syncBackoffMs } from "./lib/backoff";
+import { googleDeletionHides } from "./lib/googleDeletion";
 import { todoAssignee as assignee, todoPriority as priority } from "./lib/validators";
 
 // A push that dies mid-flight releases its claim after this long.
@@ -319,7 +320,9 @@ export const listActiveGoogleTaskIds = internalQuery({
           q.eq("googleTaskListId", args.googleTaskListId).eq("googleTaskId", googleTaskId),
         )
         .first();
-      if (linked && linked.deletedAt === undefined) active.push(googleTaskId);
+      // Only deletions that would take a to-do off the wall count toward the
+      // limit: one reassigned to Mum or Josh stays (googleDeletionHides).
+      if (linked && googleDeletionHides(linked)) active.push(googleTaskId);
     }
     return active;
   },
@@ -435,8 +438,9 @@ export const upsertFromGoogle = internalMutation({
     if (args.deleted) {
       // Google Personal is the only place where Dad tasks can be deleted.
       // Unknown historical tombstones stay ignored, while a linked task is
-      // hidden from Cannvas without scheduling a delete back to Google.
-      if (!existing || existing.deletedAt !== undefined) return existing?._id ?? null;
+      // hidden from Cannvas without scheduling a delete back to Google. A
+      // to-do reassigned to Mum or Josh stays, link and all, as for edits.
+      if (!existing || !googleDeletionHides(existing)) return existing?._id ?? null;
       const deletedAt = Number.isFinite(googleUpdated) ? googleUpdated : Date.now();
       await ctx.db.patch(existing._id, {
         deletedAt,
