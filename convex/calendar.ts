@@ -3,6 +3,7 @@
 import ical, { type Attendee, type EventInstance, type ParameterValue, type VEvent } from "node-ical";
 import { v } from "convex/values";
 import { deviceAction } from "./fluent";
+import { calendarInstant } from "./lib/calendarTimes";
 
 const MAX_RANGE_MS = 370 * 24 * 60 * 60 * 1000;
 
@@ -40,8 +41,8 @@ function toCalendarEvent(event: VEvent, instance: EventInstance) {
   return {
     id: `${event.uid}:${instance.start.toISOString()}`,
     title: textValue(instance.summary) || "Untitled event",
-    start: instance.start.toISOString(),
-    end: instance.end.toISOString(),
+    start: calendarInstant(instance.start, instance.isFullDay).toISOString(),
+    end: calendarInstant(instance.end, instance.isFullDay).toISOString(),
     allDay: instance.isFullDay,
     location: textValue(source.location) || undefined,
   };
@@ -95,8 +96,8 @@ export const events = deviceAction
         excludeExdates: true,
         expandOngoing: true,
       })
-        .filter((instance) => instance.start < rangeEnd && instance.end > rangeStart)
-        .map((instance) => toCalendarEvent(event, instance));
+        .map((instance) => toCalendarEvent(event, instance))
+        .filter((calendarEvent) => new Date(calendarEvent.start) < rangeEnd && new Date(calendarEvent.end) > rangeStart);
     });
 
     return {
