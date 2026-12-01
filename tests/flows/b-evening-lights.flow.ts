@@ -18,8 +18,9 @@ flow("B", "Living room lights from the home screen, and Home Assistant going dow
   await on.click();
   await step("B-02-lights-on", "Lights on", "One tap and the living room lights come on.", async () => {
     await expect(on).toHaveAttribute("aria-pressed", "true");
-    expect(house.sent("/api/home-assistant/action")).toEqual([{ entityId: LIVING_ROOM_LIGHTS, action: "turn_on" }]);
-    expect(house.entities.get(LIVING_ROOM_LIGHTS)?.state).toBe("on");
+    // The buttons change before the request lands, so wait for it.
+    await expect.poll(() => house.sent("/api/home-assistant/action")).toEqual([{ entityId: LIVING_ROOM_LIGHTS, action: "turn_on" }]);
+    await expect.poll(() => house.entities.get(LIVING_ROOM_LIGHTS)?.state).toBe("on");
   });
 
   // Home Assistant goes down. Before #90 the tapped state stuck for good,
@@ -48,7 +49,7 @@ flow("B", "Living room lights from the home screen, and Home Assistant going dow
   await step("B-05-going-to-sleep", "Going to sleep", "Home Assistant is back. Sleep time turns the lights off and starts shutting Cannvas down.", async () => {
     await expect(sleep.getByRole("button", { name: "Going to sleep…" })).toBeDisabled();
     await expect(off).toHaveAttribute("aria-pressed", "true");
-    expect(house.sent("/api/home-assistant/action").at(-1)).toEqual({ entityId: "script.sleep_time", action: "turn_on" });
+    await expect.poll(() => house.sent("/api/home-assistant/action").at(-1)).toEqual({ entityId: "script.sleep_time", action: "turn_on" });
   });
 
   await app.expectNoSurprises();

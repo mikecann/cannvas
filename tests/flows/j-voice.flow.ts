@@ -40,7 +40,7 @@ flow("J", "Asking Cannvas something, and putting the reply away", async ({ page,
     await expect(card).toBeHidden();
     await expect(homeScreen).toBeVisible();
     await expect(page.getByRole("navigation", { name: "Cannvas apps" })).toBeHidden();
-    expect(house.sent("/api/voice/cancel")).toHaveLength(1);
+    await expect.poll(() => house.sent("/api/voice/cancel")).toHaveLength(1);
   });
 
   await voice.state("listening");

@@ -57,7 +57,7 @@ flow("D", "Home controls with a switch that fails", async ({ page, step }) => {
   await step("D-06-lamp-on", "Back up, and the lamp comes on", "Home Assistant is back. The TV Lamp switches on.", async () => {
     await expect(lamp).toHaveAttribute("aria-pressed", "true");
     await expect(lamp).toContainText("On");
-    expect(house.entities.get("light.tv_lamp")?.state).toBe("on");
+    await expect.poll(() => house.entities.get("light.tv_lamp")?.state).toBe("on");
   });
 
   await app.expectNoSurprises();

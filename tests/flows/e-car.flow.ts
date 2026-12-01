@@ -35,6 +35,8 @@ flow("E", "The car's charging modes and Boost target", async ({ page, step }) =>
   });
 
   await mode("Boost").click();
+  // It opens on the last target.
+  await expect(boostSheet.locator(".car-stepper strong")).toHaveText("70%");
   await boostSheet.getByRole("button", { name: "80%" }).click();
   await step("E-04-boost-to", "Boost to 80%", "Boost asks how far. It starts at the last target, 70%, and 80% is picked.", async () => {
     await expect(boostSheet.locator(".car-stepper strong")).toHaveText("80%");

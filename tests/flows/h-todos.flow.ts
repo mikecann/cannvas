@@ -68,6 +68,7 @@ flow("H", "Ticking off to-dos while Convex is slow or failing", async ({ page, s
     await expect(confirm).toBeHidden();
     await expect(summary).toContainText("0 finished");
     await expect(column("Josh")).not.toContainText("Pack away the Lego");
+    await expect(column("Josh")).not.toContainText("Take the bins out");
     await expect(column("Josh")).toContainText("Reading log");
   });
 

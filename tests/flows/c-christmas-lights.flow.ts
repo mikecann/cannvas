@@ -47,8 +47,9 @@ flow("C", "Christmas lights: power and schedule", async ({ page, step }) => {
   // before the next tap: this is someone leaving straight after a change.
   await page.clock.pauseAt(await page.evaluate(() => Date.now() + 100));
   await goesOff.getByRole("button", { name: "Goes off: later" }).click();
-  await step("C-05-later-off", "Later off", "A tap moves the off time to 10:15pm at once. It saves after a short pause, so several taps make one save.", async () => {
-    await expect(goesOff.getByText("10:15pm")).toBeVisible();
+  await goesOff.getByRole("button", { name: "Goes off: later" }).click();
+  await step("C-05-later-off", "Later off", "Two taps move the off time to 10:30pm at once. It saves after a short pause, so the two taps make one save.", async () => {
+    await expect(goesOff.getByText("10:30pm")).toBeVisible();
     await expect(page.locator(".lights-schedule").getByText("Saving")).toBeVisible();
     expect(house.sent("/api/lights/schedule")).toEqual([]);
   });
@@ -56,10 +57,10 @@ flow("C", "Christmas lights: power and schedule", async ({ page, step }) => {
   // Leaving within the pause used to drop the change (#90).
   await openApp(page, "Calendar");
   await page.clock.resume();
-  await expect.poll(() => house.sent("/api/lights/schedule")).toEqual([{ offTime: "22:15" }]);
+  await expect.poll(() => house.sent("/api/lights/schedule")).toEqual([{ offTime: "22:30" }]);
   await openApp(page, "Lights");
   await step("C-06-change-kept", "The change was kept", "Someone left the page straight after the tap. The change still went to Home Assistant, and the page shows it when they come back.", async () => {
-    await expect(goesOff.getByText("10:15pm")).toBeVisible();
+    await expect(goesOff.getByText("10:30pm")).toBeVisible();
     await expect(page.locator(".lights-schedule").getByText("Saving")).toBeHidden();
   });
 

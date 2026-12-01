@@ -50,6 +50,9 @@ flow("F", "Changing the retic schedule, with stray touches", async ({ page, step
   await step("F-05-saving", "Saving, and another stray touch", "While Home Assistant saves, nothing can be changed, and a touch outside doesn't close it mid-save.", async () => {
     await expect(editor.getByRole("button", { name: "Saving…" })).toBeDisabled();
     await expect(editor.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    await expect(editor.getByRole("radio", { name: "Auto" })).toBeDisabled();
+    await expect(starts.getByRole("button", { name: "Later" })).toBeDisabled();
+    await expect(editor.getByRole("button", { name: /^Front grass for 10 minutes/ })).toBeDisabled();
   });
 
   saving.release();

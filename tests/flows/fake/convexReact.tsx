@@ -45,9 +45,10 @@ class FakeConvex {
     this.news = seed.news;
   }
 
-  /** Calls to `name` wait until release(). */
+  /** Calls to `name` wait until release(), and a reactive query of it shows as loading. */
   hold(name: string) {
     this.held.add(name);
+    this.notify();
   }
 
   /** Lets held calls to `name` go on, or fail with `error`. */
@@ -59,9 +60,10 @@ class FakeConvex {
       if (error) call.reject(new Error(error));
       else call.resolve();
     }
+    this.notify();
   }
 
-  /** The next call to `name` fails with `error`, as a Convex server error would. */
+  /** The next call to `name` (a mutation, action or one-off query) fails with `error`, as a Convex server error would. */
   fail(name: string, error: string) {
     this.failNext.set(name, error);
   }
@@ -99,8 +101,12 @@ class FakeConvex {
       throw new Error(failure);
     }
     const result = this.handle(kind, name, args);
-    for (const listener of this.listeners) listener();
+    this.notify();
     return result;
+  }
+
+  private notify() {
+    for (const listener of this.listeners) listener();
   }
 
   /** What a reactive query shows right now. Undefined while it's held, like a query still loading. */
