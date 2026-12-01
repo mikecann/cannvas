@@ -8,6 +8,7 @@ const GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token";
 const PERSONAL_LIST_TITLE = "Personal";
 const MAX_GOOGLE_DELETIONS_PER_POLL = 5;
 const MAX_POLL_PAGES = 50;
+const LINK_CHECK_CHUNK = 500;
 // poll re-confirms the Personal list every two minutes. A push trusts the
 // cached ID only if it was confirmed recently.
 const LIST_ID_FRESH_MS = 15 * 60_000;
@@ -328,11 +329,17 @@ export const poll = internalAction({
         pageCount += 1;
       } while (pageToken && pageCount < MAX_POLL_PAGES);
 
-      const activeGoogleTaskIds = new Set(
-        await ctx.runQuery(internal.todos.listActiveGoogleTaskIds, {
+      // Only deleted tasks are checked, in chunks so a full sync's tombstones
+      // stay inside a query's read limits.
+      const deletedTaskIds = tasks.filter((task) => task.deleted === true).map((task) => task.id);
+      const activeGoogleTaskIds = new Set<string>();
+      for (let index = 0; index < deletedTaskIds.length; index += LINK_CHECK_CHUNK) {
+        const active = await ctx.runQuery(internal.todos.listActiveGoogleTaskIds, {
           googleTaskListId: personalListId,
-        }),
-      );
+          googleTaskIds: deletedTaskIds.slice(index, index + LINK_CHECK_CHUNK),
+        });
+        for (const id of active) activeGoogleTaskIds.add(id);
+      }
       const linkedDeletions = tasks.filter(
         (task) => task.deleted === true && activeGoogleTaskIds.has(task.id),
       );
