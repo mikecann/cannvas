@@ -56,7 +56,9 @@ function LightsButtons({ onActivity }: { onActivity: () => void }) {
     try {
       await runHomeAssistantAction(LIGHTS, action, "The lights did not respond");
     } catch {
-      // The refresh below puts the real state back.
+      // Put the last reading back, as the refresh below keeps it when Home
+      // Assistant is down too, and would otherwise show the tap as done.
+      setLights(lights);
     } finally {
       setPending(false);
       window.setTimeout(() => void refresh(), AFTER_ACTION_REFRESH_MS);

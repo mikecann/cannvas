@@ -44,14 +44,31 @@ function LightsScheduleCard({ schedule, refresh }: { schedule: LightsSchedule; r
   const giveUpTimer = useRef<number | undefined>(undefined);
   const latest = useRef<ScheduleDraft>({});
 
+  // A change still waiting out the pause, so leaving the page can send it.
+  const unsent = useRef<ScheduleDraft | null>(null);
+
   const current = useRef(schedule);
   useEffect(() => { current.current = schedule; });
-  useEffect(() => () => { window.clearTimeout(saveTimer.current); window.clearTimeout(giveUpTimer.current); }, []);
+  useEffect(() => () => {
+    window.clearTimeout(saveTimer.current);
+    window.clearTimeout(giveUpTimer.current);
+    // The screen already showed it, so leaving straight after a tap mustn't
+    // drop it. Just send it: there's no page left to show the result on.
+    if (unsent.current) {
+      void fetch("/api/lights/schedule", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(unsent.current),
+        keepalive: true,
+      }).catch(() => undefined);
+    }
+  }, []);
 
   function change(next: ScheduleDraft) {
     setError(null);
     const merged = { ...latest.current, ...next };
     latest.current = merged;
+    unsent.current = merged;
     setDraft(merged);
     window.clearTimeout(saveTimer.current);
     window.clearTimeout(giveUpTimer.current);
@@ -59,6 +76,7 @@ function LightsScheduleCard({ schedule, refresh }: { schedule: LightsSchedule; r
   }
 
   async function save(changes: ScheduleDraft) {
+    if (unsent.current === changes) unsent.current = null;
     setSaving(true);
     try {
       await readJsonResponse(await fetch("/api/lights/schedule", {
@@ -141,29 +159,51 @@ function TimeStepper({ label, value, onChange }: { label: string; value: string 
 }
 
 function LightsPower({ lights, refresh }: { lights: LightsStatus; refresh: () => void | Promise<void> }) {
-  // The state we asked for, until the plug reports it.
-  const [pending, setPending] = useState<boolean | null>(null);
+  // The state we asked for, until the plug reports it. One object per tap, so
+  // a slow earlier request can't time out or fail a newer one.
+  const [pending, setPending] = useState<{ on: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const latest = useRef<{ on: boolean } | null>(null);
+  const giveUpTimer = useRef<number | undefined>(undefined);
 
   useEffect(() => {
-    if (pending !== null && lights.on === pending) setPending(null);
+    if (pending && lights.on === pending.on) setPending(null);
   }, [pending, lights.on]);
+  useEffect(() => () => {
+    latest.current = null;
+    window.clearTimeout(giveUpTimer.current);
+  }, []);
 
   async function toggle() {
-    const on = !lights.on;
+    const choice = { on: !lights.on };
+    latest.current = choice;
     setError(null);
-    setPending(on);
+    setPending(choice);
+    window.clearTimeout(giveUpTimer.current);
     try {
       await readJsonResponse(await fetch("/api/lights/power", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ on }),
+        body: JSON.stringify({ on: choice.on }),
         signal: AbortSignal.timeout(ACTION_LIMIT_MS),
       }), "Home Assistant didn't answer");
+      if (latest.current !== choice) return;
       void refresh();
+      // Home Assistant took it, but if the plug never reports the change,
+      // don't spin forever: say so, like the car and retic controls.
+      giveUpTimer.current = window.setTimeout(() => {
+        setPending((current) => {
+          if (current === choice) setError(choice.on ? "The lights didn't turn on. Try again." : "The lights didn't turn off. Try again.");
+          return current === choice ? null : current;
+        });
+      }, ACTION_LIMIT_MS);
     } catch (err) {
-      setPending(null);
-      setError(errorText(err, "Home Assistant didn't answer"));
+      // A timed-out request throws a DOMException whose message means nothing to people.
+      const message = err instanceof DOMException ? "Home Assistant didn't answer" : errorText(err, "Home Assistant didn't answer");
+      setPending((current) => {
+        if (current === choice) setError(message);
+        return current === choice ? null : current;
+      });
     }
   }
 
@@ -184,7 +224,7 @@ function LightsPower({ lights, refresh }: { lights: LightsStatus; refresh: () =>
         {error && <span className="lights-error">{error}</span>}
       </div>
       <button type="button" className="lights-power-button" onClick={toggle} disabled={pending !== null || lights.on == null}>
-        {pending !== null ? <><LoaderCircle className="spin" /> {pending ? "Turning on" : "Turning off"}</> : lights.on ? "Turn off" : "Turn on"}
+        {pending !== null ? <><LoaderCircle className="spin" /> {pending.on ? "Turning on" : "Turning off"}</> : lights.on ? "Turn off" : "Turn on"}
       </button>
     </div>
   );

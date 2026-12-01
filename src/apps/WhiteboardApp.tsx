@@ -302,7 +302,10 @@ export function WhiteboardApp() {
         <label className="date-picker">
           <span>Choose date</span>
           <strong>{fromDateKey(selectedDate).toLocaleDateString("en-AU")}</strong>
-          <input aria-label="Choose date" type="date" value={selectedDate} onChange={(event) => setSelectedDate(event.target.value)} />
+          <input aria-label="Choose date" type="date" value={selectedDate} onChange={(event) => {
+            // Clearing the picker gives "", which isn't a day (and would save a board under it).
+            if (event.target.value) setSelectedDate(event.target.value);
+          }} />
         </label>
           </div>
 

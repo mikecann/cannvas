@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, type PointerEvent as ReactPointerEvent, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
   Bot,
   CalendarDays,
@@ -192,7 +192,10 @@ export function App() {
     resetIdleTimer();
   };
 
-  const wake = () => {
+  const wake = (event?: ReactPointerEvent) => {
+    // A tap on the voice card only puts the reply away, like the doorbell
+    // alert. It mustn't also leave the home screen for the last app.
+    if (event?.target instanceof Element && event.target.closest(".voice-overlay")) return;
     if (activeApp === "display") openApp(lastInteractiveApp.current);
   };
 
