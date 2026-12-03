@@ -94,8 +94,8 @@ importers:
         specifier: ^10.15.0
         version: 10.15.0
       mikecann-lint:
-        specifier: 0.6.0
-        version: 0.6.0(convex@1.49.0(react@19.2.8))(eslint@10.15.0)(typescript@6.0.2)
+        specifier: 0.7.0
+        version: 0.7.0(convex@1.49.0(react@19.2.8))(eslint@10.15.0)(typescript@6.0.2)
       typescript:
         specifier: 6.0.2
         version: 6.0.2
@@ -1699,8 +1699,8 @@ packages:
     peerDependencies:
       react: ^16.5.1 || ^17.0.0 || ^18.0.0 || ^19.0.0
 
-  mikecann-lint@0.6.0:
-    resolution: {integrity: sha512-sKyMYnpuwEJODBysc3putgn9g5DBv7vhfpM5c62P80SFOJJaKgxbmitMFEvomXUvAyHNHpwO3zVANntm3b1/TA==}
+  mikecann-lint@0.7.0:
+    resolution: {integrity: sha512-kultf9pn2R+eWFEu1cOGDoIGNbZdEEakxqaVXjnSNVAuW+Tn72SSYosrae40RSp7nJViEB5C8Vtpa6/M8ULXVg==}
     engines: {node: ^22.15.0 || >=23.5.0}
     hasBin: true
     peerDependencies:
@@ -3444,7 +3444,7 @@ snapshots:
     dependencies:
       react: 19.2.8
 
-  mikecann-lint@0.6.0(convex@1.49.0(react@19.2.8))(eslint@10.15.0)(typescript@6.0.2):
+  mikecann-lint@0.7.0(convex@1.49.0(react@19.2.8))(eslint@10.15.0)(typescript@6.0.2):
     dependencies:
       '@convex-dev/eslint-plugin': 5.0.1(convex@1.49.0(react@19.2.8))(eslint@10.15.0)
       '@eslint-community/eslint-plugin-eslint-comments': 4.8.1(eslint@10.15.0)
