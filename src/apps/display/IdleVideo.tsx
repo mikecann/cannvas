@@ -156,7 +156,7 @@ export function IdleVideo({ ref, muted, onPlayableChange }: IdleVideoProps) {
 
   const offline = consecutiveErrors >= VIDEO_OFFLINE_AFTER_ERRORS || (reachable === false && playlist.length === 0);
   const playable = Boolean(current) && !offline;
-  useEffect(() => onPlayableChange(playable), [onPlayableChange, playable]);
+  useEffect(() => { onPlayableChange(playable); }, [onPlayableChange, playable]);
 
   // A swipe skips the slide too. Going back from a slide replays the clip
   // that just finished, since that's the one before it. Swipes don't count
