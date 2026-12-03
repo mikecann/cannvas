@@ -45,10 +45,18 @@
   "convex/todos.ts": {
     "@convex-dev/explicit-table-ids": {
       "count": 16
+    },
+    "mikecann-lint/no-filter-after-take": {
+      "count": 1
     }
   },
   "src/apps/AdminApp.tsx": {
     "mikecann-lint/click-shows-progress": {
+      "count": 1
+    }
+  },
+  "src/apps/CalendarApp.tsx": {
+    "mikecann-lint/no-eyebrow": {
       "count": 1
     }
   },
@@ -63,10 +71,18 @@
     },
     "mikecann-lint/click-shows-progress": {
       "count": 1
+    },
+    "mikecann-lint/no-eyebrow": {
+      "count": 1
     }
   },
   "src/apps/DisplayApp.tsx": {
     "react-hooks/purity": {
+      "count": 1
+    }
+  },
+  "src/apps/HomeAutomationApp.tsx": {
+    "mikecann-lint/no-eyebrow": {
       "count": 1
     }
   },
@@ -92,8 +108,16 @@
     }
   },
   "src/apps/SolarApp.tsx": {
+    "mikecann-lint/no-eyebrow": {
+      "count": 1
+    },
     "react-hooks/purity": {
       "count": 2
+    }
+  },
+  "src/apps/TodosApp.tsx": {
+    "mikecann-lint/no-eyebrow": {
+      "count": 1
     }
   },
   "src/apps/WeatherApp.tsx": {
@@ -102,6 +126,9 @@
     }
   },
   "src/apps/WhiteboardApp.tsx": {
+    "mikecann-lint/no-eyebrow": {
+      "count": 1
+    },
     "react-hooks/refs": {
       "count": 1
     }
@@ -119,6 +146,11 @@
       "count": 8
     },
     "react-hooks/set-state-in-effect": {
+      "count": 1
+    }
+  },
+  "src/apps/display/WhiteboardSlide.tsx": {
+    "mikecann-lint/no-eyebrow": {
       "count": 1
     }
   },
