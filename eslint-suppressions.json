@@ -4,26 +4,6 @@
       "count": 1
     }
   },
-  "convex/calendar.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 1
-    }
-  },
-  "convex/chef.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 1
-    }
-  },
-  "convex/chefMail.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 2
-    }
-  },
-  "convex/chefWall.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 2
-    }
-  },
   "convex/chores.ts": {
     "@convex-dev/explicit-table-ids": {
       "count": 4
@@ -43,16 +23,8 @@
     }
   },
   "convex/fluent.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 1
-    },
     "@typescript-eslint/ban-ts-comment": {
       "count": 3
-    }
-  },
-  "convex/googleTasks.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 1
     }
   },
   "convex/googleTasksStore.ts": {
@@ -60,29 +32,14 @@
       "count": 5
     }
   },
-  "convex/http.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 1
-    }
-  },
   "convex/inventory.ts": {
     "@convex-dev/explicit-table-ids": {
       "count": 10
     }
   },
-  "convex/inventoryAi.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 1
-    }
-  },
   "convex/inventoryAiStore.ts": {
     "@convex-dev/explicit-table-ids": {
       "count": 9
-    }
-  },
-  "convex/lib/inventoryWriteGuard.ts": {
-    "@convex-dev/no-process-env": {
-      "count": 1
     }
   },
   "convex/todos.ts": {
@@ -217,6 +174,11 @@
   "src/lib/voice.ts": {
     "mikecann-lint/prefer-kind-discriminant": {
       "count": 3
+    }
+  },
+  "tests/flows/fake/convexReact.tsx": {
+    "mikecann-lint/effect-returns-cleanup-only": {
+      "count": 1
     }
   }
 }

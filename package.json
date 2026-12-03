@@ -25,7 +25,7 @@
     "test:flows": "playwright test --config tests/flows/playwright.flows.config.ts",
     "flows:capture": "FLOW_CAPTURE_DIR=flow-screens playwright test --config tests/flows/playwright.flows.config.ts",
     "typecheck": "tsc -b --pretty false",
-    "lint": "eslint . --max-warnings 0"
+    "lint": "eslint . --max-warnings 0 --pass-on-unpruned-suppressions"
   },
   "dependencies": {
     "@ai-sdk/openai": "3.0.27",
@@ -57,7 +57,7 @@
     "@types/react": "19.2.18",
     "@types/react-dom": "19.2.4",
     "eslint": "^10.15.0",
-    "mikecann-lint": "0.2.0",
+    "mikecann-lint": "0.6.0",
     "typescript": "6.0.2",
     "wrangler": "4.118.0"
   }
