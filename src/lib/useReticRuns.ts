@@ -7,9 +7,14 @@ const RUNS_INTERVAL_MS = 60 * 1000;
 
 type ReticRunsResponse = { configured: boolean; runs?: ReticZoneRun[] };
 
-/** Per-zone watering runs for the last seven days, or null until loaded. */
+export type ReticRunsState =
+  | { kind: "loading"; runs: null }
+  | { kind: "ready"; runs: ReticZoneRun[] }
+  | { kind: "error"; runs: ReticZoneRun[] | null };
+
+/** Per-zone watering runs for the last seven days, distinguishing loading from an outage. */
 export function useReticRuns() {
-  const [runs, setRuns] = useState<ReticZoneRun[] | null>(null);
+  const [runsState, setRunsState] = useState<ReticRunsState>({ kind: "loading", runs: null });
 
   const refresh = usePolling(async (signal) => {
     try {
@@ -17,11 +22,16 @@ export function useReticRuns() {
         await fetch("/api/retic/runs", { signal }),
         "Couldn't load watering history",
       );
-      if (body.configured && Array.isArray(body.runs)) setRuns(body.runs);
+      if (body.configured && Array.isArray(body.runs)) {
+        setRunsState({ kind: "ready", runs: body.runs });
+      } else {
+        setRunsState((current) => ({ kind: "error", runs: current.runs }));
+      }
     } catch {
-      // Keep the last history; controls stay usable even when recorder queries fail.
+      // Keep any previous runs so the chart stays readable, while signalling the fetch failed.
+      setRunsState((current) => ({ kind: "error", runs: current.runs }));
     }
   }, RUNS_INTERVAL_MS);
 
-  return { runs, refresh };
+  return { runsState, refresh };
 }

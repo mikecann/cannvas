@@ -87,17 +87,29 @@ flow("F", "Changing the retic schedule, with stray touches", async ({ page, step
   const daySheet = page.getByRole("dialog", { name: "Today · Tue 1 Dec" });
   await step("F-09-day-timeline", "Day watering timeline", "Tapping a day bar opens its section-by-section timeline with times, minutes and depth.", async () => {
     await expect(daySheet).toBeVisible();
-    await expect(daySheet).toContainText("50 min total");
+    await expect(daySheet).toContainText("50 min total · ~6.5 mm");
+    await expect(daySheet.locator(".retic-day-track .retic-day-seg")).toHaveCount(5);
+    await expect(daySheet.locator(".retic-day-times")).toContainText("40 min scheduled");
+    await expect(daySheet.locator(".retic-day-times")).toContainText("6:40 am");
     await expect(daySheet).toContainText("Back grass right");
     await expect(daySheet).toContainText("6:00 am – 6:08 am");
+    await expect(daySheet).toContainText("4.8 mm");
+    await expect(daySheet).toContainText("7.2 mm");
     await expect(daySheet).toContainText("Manual");
+    await expect(daySheet).toContainText("6.0 mm");
   });
+
+  // Tabbing stays inside the sheet so watering controls behind it cannot be triggered.
+  for (let count = 0; count < 5; count += 1) await page.keyboard.press("Tab");
+  expect(await daySheet.evaluate((element) => element.contains(document.activeElement))).toBe(true);
 
   await daySheet.getByRole("button", { name: "Previous day" }).click();
   const prevSheet = page.getByRole("dialog", { name: "Mon 30 Nov" });
   await step("F-10-prev-day", "Stepping to the previous day", "The arrows step between days without leaving the sheet.", async () => {
-    await expect(prevSheet).toContainText("32 min total");
+    await expect(prevSheet).toContainText("32 min total · ~4.5 mm");
+    await expect(prevSheet.locator(".retic-day-track .retic-day-seg")).toHaveCount(4);
     await expect(prevSheet).toContainText("Front grass");
+    await expect(prevSheet).toContainText("5.6 mm");
   });
 
   await prevSheet.getByRole("button", { name: "Done" }).click();

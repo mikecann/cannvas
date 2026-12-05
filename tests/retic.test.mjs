@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildReticChartDays, computeChartMaxMinutes, dialBlocksWatering, editQueue, formatBarMinutes, formatRunMinutes, formatRunTime, getZoneColor, minutesLeftLabel, predictedSkip, reticOutlook, runMarks, sameSchedule, scheduleDraft, scheduleLabel, startLabel, tapEdit, totalMinutes, zoneMinutesLeft } from "../src/lib/retic.ts";
+import { buildReticChartDays, computeChartMaxMinutes, dialBlocksWatering, editQueue, formatBarMinutes, formatRunMinutes, formatRunTime, getZoneColor, minutesLeftLabel, predictedSkip, reticOutlook, runMarks, sameSchedule, scheduleDraft, scheduleLabel, splitRunByPerthDay, startLabel, tapEdit, totalMinutes, zoneMinutesLeft } from "../src/lib/retic.ts";
 import { dailyRain, rainAroundRun } from "../src/lib/reticRain.ts";
 
 const now = Date.parse("2026-09-29T15:20:00+08:00");
@@ -336,4 +336,57 @@ test("formats run times, durations and zone colours cleanly", () => {
   assert.equal(formatBarMinutes(43.2), "43m");
   assert.equal(getZoneColor("valve.retic_front_grass"), "#58a6d8");
   assert.equal(getZoneColor("valve.unknown"), "#2f7fb8");
+});
+
+test("splits a run crossing Perth midnight across both days with prorated minutes and depth", () => {
+  const overnight = {
+    entityId: "valve.retic_front_grass",
+    startAt: "2026-12-04T23:55:00+08:00",
+    endAt: "2026-12-05T00:05:00+08:00",
+    minutes: 10.0,
+    mm: 7.0,
+    kind: "manual",
+    open: true,
+  };
+  const slices = splitRunByPerthDay(overnight);
+  assert.deepEqual(slices, [
+    {
+      date: "2026-12-04",
+      run: {
+        entityId: "valve.retic_front_grass",
+        startAt: "2026-12-04T23:55:00+08:00",
+        endAt: "2026-12-05T00:00:00+08:00",
+        minutes: 5.0,
+        mm: 3.5,
+        kind: "manual",
+        open: false,
+      },
+    },
+    {
+      date: "2026-12-05",
+      run: {
+        entityId: "valve.retic_front_grass",
+        startAt: "2026-12-05T00:00:00+08:00",
+        endAt: "2026-12-05T00:05:00+08:00",
+        minutes: 5.0,
+        mm: 3.5,
+        kind: "manual",
+        open: true,
+      },
+    },
+  ]);
+
+  const days = buildReticChartDays({
+    retic: ready({ zones: [closed(5, "Front grass", "valve.retic_front_grass")] }),
+    rainDays: [],
+    runs: [overnight],
+    willSkip: false,
+    now: Date.parse("2026-12-05T09:00:00+08:00"),
+  });
+  assert.equal(days[5].date, "2026-12-04");
+  assert.equal(days[5].totalMinutes, 5);
+  assert.equal(days[5].avgMm, 3.5);
+  assert.equal(days[6].date, "2026-12-05");
+  assert.equal(days[6].totalMinutes, 5);
+  assert.equal(days[6].avgMm, 3.5);
 });

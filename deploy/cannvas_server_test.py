@@ -303,7 +303,7 @@ class CannvasServerTest(unittest.TestCase):
         FakeUpstream.vacuum_has_rooms = False
         FakeUpstream.history_fails = False
         FakeUpstream.history_response = []
-        self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=0.0, has_open=False)
+        self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=0.0, started_at=0.0, version=0, has_open=False)
         self.module._VIDEO_DOWN_UNTIL = 0.0
         self.module.VIDEO_URL = self.upstream_url
         self.module.VOICE_URL = self.voice_url
@@ -858,7 +858,7 @@ class CannvasServerTest(unittest.TestCase):
             },
         ])
         # Second HTTP call serves from cache without hitting HA history again.
-        self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=0.0, has_open=False)
+        self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=0.0, started_at=0.0, version=0, has_open=False)
         FakeUpstream.requests.clear()
         response, body = self.request("GET", "/api/retic/runs")
         self.assertEqual(response.status, 200)
@@ -869,6 +869,89 @@ class CannvasServerTest(unittest.TestCase):
         self.post_json("/api/retic/run", {"entityId": "valve.retic_front_grass", "minutes": 5})
         self.request("GET", "/api/retic/runs")
         self.assertEqual(len([path for path, _ in FakeUpstream.requests if path.startswith("/api/history/")]), 2)
+
+    def test_retic_runs_manual_takeover_unavailable_gap_and_stale_cache_write(self) -> None:
+        self.connect_home_assistant()
+        today = datetime.now(self.module.SOLAR_ZONE).date().isoformat()
+        fixed_now = datetime.fromisoformat(f"{today}T12:00:00+08:00")
+        config = {"url": self.upstream_url, "token": "t" * 40}
+
+        # Schedule stops at 06:05:00; manual takeover starts 2 s later at 06:05:02.
+        # Back grass right has a 2-min unavailable blip mid-run (06:02-06:04), staying one 5-min run.
+        # Back grass left goes unavailable at 07:02 and returns closed at 07:30, ending at 07:02.
+        FakeUpstream.history_response = [
+            [
+                {"entity_id": "script.retic_run_schedule", "state": "off", "last_changed": f"{today}T00:00:00+08:00"},
+                {"state": "on", "last_changed": f"{today}T06:00:00+08:00"},
+                {"state": "off", "last_changed": f"{today}T06:05:00+08:00"},
+            ],
+            [
+                {"entity_id": "valve.retic_back_grass_right", "state": "closed", "last_changed": f"{today}T00:00:00+08:00"},
+                {"state": "open", "last_changed": f"{today}T06:00:00+08:00"},
+                {"state": "unavailable", "last_changed": f"{today}T06:02:00+08:00"},
+                {"state": "open", "last_changed": f"{today}T06:04:00+08:00"},
+                {"state": "closed", "last_changed": f"{today}T06:05:00+08:00"},
+            ],
+            [
+                {"entity_id": "valve.retic_front_grass", "state": "closed", "last_changed": f"{today}T00:00:00+08:00"},
+                {"state": "open", "last_changed": f"{today}T06:05:02+08:00"},
+                {"state": "closed", "last_changed": f"{today}T06:10:02+08:00"},
+            ],
+            [
+                {"entity_id": "valve.retic_back_grass_left", "state": "closed", "last_changed": f"{today}T00:00:00+08:00"},
+                {"state": "open", "last_changed": f"{today}T07:00:00+08:00"},
+                {"state": "unavailable", "last_changed": f"{today}T07:02:00+08:00"},
+                {"state": "closed", "last_changed": f"{today}T07:30:00+08:00"},
+            ],
+        ]
+        result = self.module.retic_runs(config, now=fixed_now)
+        self.assertEqual(
+            [(r["entityId"], r["minutes"], r["kind"]) for r in result["runs"]],
+            [
+                ("valve.retic_back_grass_right", 5.0, "scheduled"),
+                ("valve.retic_front_grass", 5.0, "manual"),
+                ("valve.retic_back_grass_left", 2.0, "manual"),
+            ],
+        )
+
+        # An in-flight GET that started before Stop must not overwrite a newer closed cache entry.
+        self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=0.0, started_at=0.0, version=0, has_open=False)
+        entered = threading.Event()
+        release = threading.Event()
+        original_history = self.module.entity_state_history
+        call_count = 0
+
+        def racing_history(*args, **kwargs):
+            nonlocal call_count
+            call_count += 1
+            if call_count == 1:
+                # First GET sees an open valve, then stalls while Stop + second GET finish.
+                entered.set()
+                release.wait(timeout=5)
+                t0 = datetime.fromisoformat(f"{today}T10:00:00+08:00").timestamp()
+                return {"valve.retic_front_grass": [(t0, "open")]}
+            # Second GET after Stop sees the valve closed at 10:01.
+            t0 = datetime.fromisoformat(f"{today}T10:00:00+08:00").timestamp()
+            t1 = datetime.fromisoformat(f"{today}T10:01:00+08:00").timestamp()
+            return {"valve.retic_front_grass": [(t0, "open"), (t1, "closed")]}
+
+        self.module.entity_state_history = racing_history
+        try:
+            first_result: list[dict] = []
+            t = threading.Thread(target=lambda: first_result.append(self.module.retic_runs(config, now=fixed_now)))
+            t.start()
+            self.assertTrue(entered.wait(timeout=5))
+            # Stop invalidates the cache, and a fresh GET caches the closed state.
+            self.module.invalidate_retic_runs_cache()
+            second = self.module.retic_runs(config, now=fixed_now)
+            self.assertEqual(second["runs"][0]["open"], False)
+            # Let the stalled pre-Stop GET complete; cache must keep the closed state.
+            release.set()
+            t.join(timeout=5)
+            after = self.module.retic_runs(config, now=fixed_now)
+            self.assertEqual(after["runs"][0]["open"], False)
+        finally:
+            self.module.entity_state_history = original_history
 
     def override_states(self, *states: dict[str, object]) -> None:
         FakeUpstream.state_overrides = {str(state["entity_id"]): state for state in states}

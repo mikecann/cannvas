@@ -912,14 +912,25 @@ RETIC_RUNS_OPEN_TTL = 15
 # stale poll catches up. Merge short closed gaps and ignore sub-20s echoes.
 RETIC_VALVE_MERGE_GAP_S = 15.0
 RETIC_VALVE_MIN_DURATION_S = 20.0
-RETIC_SCHEDULE_OVERLAP_PAD_S = 5.0
+# The WX8 auto-closes any valve after ~16 min, so an open -> unavailable -> open
+# gap within that window is a connectivity blip rather than a close.
+RETIC_VALVE_MAX_UNAVAILABLE_GAP_S = 16 * 60.0
 _RETIC_RUNS_LOCK = Lock()
-_RETIC_RUNS_CACHE: dict[str, Any] = {"key": None, "body": None, "fetched_at": 0.0, "has_open": False}
+_RETIC_RUNS_CACHE: dict[str, Any] = {
+    "key": None,
+    "body": None,
+    "fetched_at": 0.0,
+    "started_at": 0.0,
+    "version": 0,
+    "has_open": False,
+}
 
 
 def invalidate_retic_runs_cache() -> None:
     with _RETIC_RUNS_LOCK:
+        _RETIC_RUNS_CACHE["version"] += 1
         _RETIC_RUNS_CACHE["fetched_at"] = 0.0
+        _RETIC_RUNS_CACHE["started_at"] = 0.0
 
 
 def extract_active_intervals(
@@ -930,20 +941,41 @@ def extract_active_intervals(
     merge_gap_s: float,
     min_duration_s: float,
     keep_open: bool = False,
+    max_unavailable_gap_s: float = 0.0,
 ) -> list[tuple[float, float, bool]]:
     """Turn state changes into debounced (start, end, is_open) intervals in seconds."""
     raw: list[list[Any]] = []
     open_at: float | None = None
+    unavailable_at: float | None = None
     for stamp, state in points:
         clamped = max(window_start, min(stamp, window_end))
         if state in active_states:
             if open_at is None:
                 open_at = clamped
+            elif unavailable_at is not None:
+                if clamped - unavailable_at <= max_unavailable_gap_s:
+                    unavailable_at = None
+                else:
+                    raw.append([open_at, unavailable_at, False])
+                    open_at = clamped
+                    unavailable_at = None
+        elif state is None:
+            if open_at is not None and unavailable_at is None:
+                if max_unavailable_gap_s > 0:
+                    unavailable_at = clamped
+                else:
+                    raw.append([open_at, clamped, False])
+                    open_at = None
         elif open_at is not None:
-            raw.append([open_at, clamped, False])
+            end_at = unavailable_at if unavailable_at is not None else clamped
+            raw.append([open_at, end_at, False])
             open_at = None
+            unavailable_at = None
     if open_at is not None:
-        raw.append([open_at, window_end, True])
+        if unavailable_at is not None:
+            raw.append([open_at, unavailable_at, False])
+        else:
+            raw.append([open_at, window_end, True])
 
     merged: list[list[Any]] = []
     for begin, finish, is_open in raw:
@@ -958,6 +990,20 @@ def extract_active_intervals(
         for begin, finish, is_open in merged
         if (keep_open and is_open and finish >= begin) or (finish - begin) >= min_duration_s
     ]
+
+
+def is_scheduled_interval(begin: float, finish: float, scheduled_windows: list[tuple[float, float, bool]]) -> bool:
+    """True when at least half of the valve's open interval overlaps a scheduled run window."""
+    duration = finish - begin
+    for sched_start, sched_end, _ in scheduled_windows:
+        if duration <= 0:
+            if sched_start <= begin <= sched_end:
+                return True
+        else:
+            overlap = min(finish, sched_end) - max(begin, sched_start)
+            if overlap >= duration * 0.5:
+                return True
+    return False
 
 
 def retic_zone_rates(state: dict[str, Any] | None) -> dict[str, float]:
@@ -985,6 +1031,8 @@ def retic_runs(config: dict[str, str], now: datetime | None = None) -> dict[str,
         ttl = RETIC_RUNS_OPEN_TTL if _RETIC_RUNS_CACHE["has_open"] else RETIC_RUNS_TTL
         if cached is not None and _RETIC_RUNS_CACHE["key"] == cache_key and time.monotonic() - _RETIC_RUNS_CACHE["fetched_at"] < ttl:
             return cached
+        version = _RETIC_RUNS_CACHE["version"]
+        started_at = time.monotonic()
 
     start = datetime.combine(today - timedelta(days=RETIC_RUNS_DAYS - 1), datetime.min.time(), SOLAR_ZONE)
     valve_ids = [entity_id for _, entity_id, _ in RETIC_ZONES]
@@ -1018,12 +1066,10 @@ def retic_runs(config: dict[str, str], now: datetime | None = None) -> dict[str,
             merge_gap_s=RETIC_VALVE_MERGE_GAP_S,
             min_duration_s=RETIC_VALVE_MIN_DURATION_S,
             keep_open=True,
+            max_unavailable_gap_s=RETIC_VALVE_MAX_UNAVAILABLE_GAP_S,
         )
         for begin, finish, is_open in intervals:
-            scheduled = any(
-                begin < sched_end + RETIC_SCHEDULE_OVERLAP_PAD_S and finish > sched_start - RETIC_SCHEDULE_OVERLAP_PAD_S
-                for sched_start, sched_end, _ in scheduled_windows
-            )
+            scheduled = is_scheduled_interval(begin, finish, scheduled_windows)
             minutes = round((finish - begin) / 60, 1)
             runs.append({
                 "entityId": entity_id,
@@ -1038,12 +1084,14 @@ def retic_runs(config: dict[str, str], now: datetime | None = None) -> dict[str,
     runs.sort(key=lambda run: (run["startAt"], run["entityId"]))
     body = {"configured": True, "runs": runs}
     with _RETIC_RUNS_LOCK:
-        _RETIC_RUNS_CACHE.update(
-            key=cache_key,
-            body=body,
-            fetched_at=time.monotonic(),
-            has_open=any(run["open"] for run in runs),
-        )
+        if _RETIC_RUNS_CACHE["version"] == version and started_at >= _RETIC_RUNS_CACHE["started_at"]:
+            _RETIC_RUNS_CACHE.update(
+                key=cache_key,
+                body=body,
+                fetched_at=time.monotonic(),
+                started_at=started_at,
+                has_open=any(run["open"] for run in runs),
+            )
     return body
 
 

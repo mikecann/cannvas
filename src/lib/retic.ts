@@ -416,6 +416,46 @@ export function computeChartMaxMinutes(days: Pick<ReticChartDay, "totalMinutes">
 
 const roundTenths = (value: number) => Math.round(value * 10) / 10;
 
+/** Formats a UTC epoch ms as a Perth (+08:00) ISO timestamp. */
+function perthIso(timeMs: number): string {
+  const shifted = new Date(timeMs + 8 * 60 * 60_000);
+  return `${shifted.toISOString().slice(0, 19)}+08:00`;
+}
+
+/** Splits a run at Perth midnight boundaries so duration and depth land on the days they happened. */
+export function splitRunByPerthDay(run: ReticZoneRun): { date: string; run: ReticZoneRun }[] {
+  const startMs = Date.parse(run.startAt);
+  if (!Number.isFinite(startMs)) return [];
+  const startDate = perthDate(startMs);
+  const endMs = Date.parse(run.endAt);
+  if (!Number.isFinite(endMs) || endMs <= startMs) return [{ date: startDate, run }];
+  const endDate = perthDate(endMs);
+  if (startDate === endDate) return [{ date: startDate, run }];
+
+  const totalMs = endMs - startMs;
+  const slices: { date: string; run: ReticZoneRun }[] = [];
+  let cursor = startMs;
+  while (cursor < endMs) {
+    const date = perthDate(cursor);
+    const nextMidnight = Date.parse(`${date}T00:00:00+08:00`) + DAY_MS;
+    const sliceEnd = Math.min(endMs, nextMidnight);
+    const share = (sliceEnd - cursor) / totalMs;
+    slices.push({
+      date,
+      run: {
+        ...run,
+        startAt: cursor === startMs ? run.startAt : perthIso(cursor),
+        endAt: sliceEnd === endMs ? run.endAt : perthIso(sliceEnd),
+        minutes: roundTenths(run.minutes * share),
+        mm: run.mm != null ? roundTenths(run.mm * share) : null,
+        open: run.open === true && sliceEnd === endMs,
+      },
+    });
+    cursor = sliceEnd;
+  }
+  return slices;
+}
+
 /** Builds the 7-day history + 3-day forecast series for the watering chart and day detail sheet. */
 export function buildReticChartDays({
   retic,
@@ -448,12 +488,11 @@ export function buildReticChartDays({
 
   const runsByDate = new Map<string, ReticZoneRun[]>();
   for (const run of runs ?? []) {
-    const at = Date.parse(run.startAt);
-    if (!Number.isFinite(at)) continue;
-    const date = perthDate(at);
-    const list = runsByDate.get(date);
-    if (list) list.push(run);
-    else runsByDate.set(date, [run]);
+    for (const slice of splitRunByPerthDay(run)) {
+      const list = runsByDate.get(slice.date);
+      if (list) list.push(slice.run);
+      else runsByDate.set(slice.date, [slice.run]);
+    }
   }
 
   const zoneOrder = (retic.zones ?? []).map(({ entityId }) => entityId);
