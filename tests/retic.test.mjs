@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { dialBlocksWatering, editQueue, minutesLeftLabel, predictedSkip, reticOutlook, runMarks, sameSchedule, scheduleDraft, scheduleLabel, startLabel, tapEdit, totalMinutes, zoneMinutesLeft } from "../src/lib/retic.ts";
+import { buildReticChartDays, computeChartMaxMinutes, dialBlocksWatering, editQueue, formatBarMinutes, formatRunMinutes, formatRunTime, getZoneColor, minutesLeftLabel, predictedSkip, reticOutlook, runMarks, sameSchedule, scheduleDraft, scheduleLabel, startLabel, tapEdit, totalMinutes, zoneMinutesLeft } from "../src/lib/retic.ts";
 import { dailyRain, rainAroundRun } from "../src/lib/reticRain.ts";
 
 const now = Date.parse("2026-09-29T15:20:00+08:00");
@@ -280,4 +280,60 @@ test("Auto says when it expects to water, or that nothing's needed this week", (
   });
   assert.equal(reticOutlook(smart(null), null, monday).headline, "No watering needed this week");
   assert.equal(predictedSkip(smart("2026-11-11T06:00:00+08:00"), { before: 9, after: 9 }), null);
+});
+
+test("builds a 7-day watering history plus 3-day forecast with per-zone segments and depth", () => {
+  const today = Date.parse("2026-12-05T10:00:00+08:00");
+  const status = ready({
+    zones: [
+      closed(1, "Back grass right", "valve.retic_back_grass_right"),
+      closed(2, "Back grass left", "valve.retic_back_grass_left"),
+      closed(3, "Back flower beds", "valve.retic_back_flower_beds"),
+      closed(4, "Front garden beds", "valve.retic_front_garden_beds"),
+      closed(5, "Front grass", "valve.retic_front_grass"),
+    ],
+    schedule: { ...ready().schedule, mode: "smart", nextRun: "2026-12-06T06:00:00+08:00" },
+  });
+  const runs = [
+    { entityId: "valve.retic_back_grass_right", startAt: "2026-12-05T06:00:03+08:00", endAt: "2026-12-05T06:09:04+08:00", minutes: 9.0, mm: 5.4, kind: "scheduled" },
+    { entityId: "valve.retic_front_grass", startAt: "2026-12-05T06:35:03+08:00", endAt: "2026-12-05T06:43:04+08:00", minutes: 8.0, mm: 5.6, kind: "scheduled" },
+    { entityId: "valve.retic_front_grass", startAt: "2026-12-05T09:30:00+08:00", endAt: "2026-12-05T09:35:00+08:00", minutes: 5.0, mm: 3.5, kind: "manual" },
+  ];
+  const rain = { time: ["2026-12-04T08:00", "2026-12-07T08:00"], precipitation: [3.2, 5.4] };
+  const days = buildReticChartDays({ retic: status, rainDays: dailyRain(rain, today), runs, willSkip: false, now: today });
+
+  assert.equal(days.length, 10);
+  assert.equal(days[0].date, "2026-11-29");
+  assert.equal(days[6].date, "2026-12-05");
+  assert.equal(days[6].isToday, true);
+  assert.equal(days[6].shortLabel, "Today");
+  assert.equal(days[6].totalMinutes, 22);
+  // (5.4 + 5.6 + 3.5) / 5 zones = 2.9 mm average across the 5 zones.
+  assert.equal(days[6].avgMm, 2.9);
+  assert.deepEqual(days[6].segments, [
+    { entityId: "valve.retic_back_grass_right", minutes: 9 },
+    { entityId: "valve.retic_front_grass", minutes: 13 },
+  ]);
+  assert.equal(days[5].rainMm, 3.2);
+  assert.equal(days[7].mark, "next");
+  assert.equal(days[7].isForecast, true);
+  assert.equal(days[8].rainMm, 5.4);
+});
+
+test("scales chart max minutes up in 30-min steps when a day exceeds 60 min", () => {
+  assert.equal(computeChartMaxMinutes([{ totalMinutes: 0 }, { totalMinutes: 43 }]), 60);
+  assert.equal(computeChartMaxMinutes([{ totalMinutes: 60 }]), 60);
+  assert.equal(computeChartMaxMinutes([{ totalMinutes: 62 }]), 90);
+  assert.equal(computeChartMaxMinutes([{ totalMinutes: 95 }]), 120);
+});
+
+test("formats run times, durations and zone colours cleanly", () => {
+  assert.equal(formatRunTime("2026-12-05T06:00:03+08:00"), "6:00 am");
+  assert.equal(formatRunTime("2026-12-05T14:05:00+08:00"), "2:05 pm");
+  assert.equal(formatRunMinutes(0.4), "<1 min");
+  assert.equal(formatRunMinutes(8.6), "9 min");
+  assert.equal(formatBarMinutes(0.3), "<1m");
+  assert.equal(formatBarMinutes(43.2), "43m");
+  assert.equal(getZoneColor("valve.retic_front_grass"), "#58a6d8");
+  assert.equal(getZoneColor("valve.unknown"), "#2f7fb8");
 });

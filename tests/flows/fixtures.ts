@@ -6,7 +6,7 @@ import type { CalendarEvent, NewsHeadline, Todo } from "../../src/data/types";
 import type { CarHistory, CarStatus } from "../../src/lib/car";
 import type { HomeAssistantEntity, NetworkStatus } from "../../src/lib/homeAssistant";
 import type { LightsStatus } from "../../src/lib/lights";
-import type { ReticStatus } from "../../src/lib/retic";
+import type { ReticStatus, ReticZoneRun } from "../../src/lib/retic";
 import type { SolarStatus } from "../../src/lib/solar";
 import { readFileSync } from "node:fs";
 
@@ -185,6 +185,46 @@ export function retic(): ReticStatus {
 
 /** Open-Meteo's hourly rain for Busselton, 10 November to 5 December 2026. */
 export const RETIC_RAIN = JSON.parse(readFileSync(new URL("fixtures/retic-rain.json", import.meta.url), "utf8")) as { configured: boolean; time: string[]; precipitation: (number | null)[] };
+
+/** Seven days of per-zone watering runs up to Tuesday 1 December 2026. */
+export function reticRuns(): { configured: boolean; runs: ReticZoneRun[] } {
+  const run = (date: string, start: string, end: string, entityId: string, minutes: number, rate: number, kind: "scheduled" | "manual" = "scheduled"): ReticZoneRun => ({
+    entityId,
+    startAt: `${date}T${start}:00+08:00`,
+    endAt: `${date}T${end}:00+08:00`,
+    minutes,
+    mm: Math.round(minutes * rate * 10) / 10,
+    kind,
+    open: false,
+  });
+  return {
+    configured: true,
+    runs: [
+      run("2026-11-26", "06:00", "06:08", "valve.retic_back_grass_right", 8, 0.6),
+      run("2026-11-26", "06:08", "06:13", "valve.retic_back_grass_left", 5, 1.0),
+      run("2026-11-26", "06:13", "06:24", "valve.retic_back_flower_beds", 11, 0.6),
+      run("2026-11-26", "06:24", "06:30", "valve.retic_front_garden_beds", 6, 0.6),
+      run("2026-11-26", "06:30", "06:36", "valve.retic_front_grass", 6, 0.7),
+      run("2026-11-28", "06:00", "06:07", "valve.retic_back_grass_right", 7, 0.6),
+      run("2026-11-28", "06:07", "06:12", "valve.retic_back_grass_left", 5, 1.0),
+      run("2026-11-29", "06:00", "06:08", "valve.retic_back_grass_right", 8, 0.6),
+      run("2026-11-29", "06:08", "06:13", "valve.retic_back_grass_left", 5, 1.0),
+      run("2026-11-29", "06:13", "06:24", "valve.retic_back_flower_beds", 11, 0.6),
+      run("2026-11-29", "06:24", "06:32", "valve.retic_front_garden_beds", 8, 0.6),
+      run("2026-11-29", "06:32", "06:39", "valve.retic_front_grass", 7, 0.7),
+      run("2026-11-30", "06:00", "06:09", "valve.retic_back_grass_right", 9, 0.6),
+      run("2026-11-30", "06:09", "06:15", "valve.retic_back_grass_left", 6, 1.0),
+      run("2026-11-30", "06:15", "06:24", "valve.retic_front_garden_beds", 9, 0.6),
+      run("2026-11-30", "06:24", "06:32", "valve.retic_front_grass", 8, 0.7),
+      run("2026-12-01", "06:00", "06:08", "valve.retic_back_grass_right", 8, 0.6),
+      run("2026-12-01", "06:08", "06:13", "valve.retic_back_grass_left", 5, 1.0),
+      run("2026-12-01", "06:13", "06:25", "valve.retic_back_flower_beds", 12, 0.6),
+      run("2026-12-01", "06:25", "06:33", "valve.retic_front_garden_beds", 8, 0.6),
+      run("2026-12-01", "06:33", "06:40", "valve.retic_front_grass", 7, 0.7),
+      run("2026-12-01", "07:30", "07:40", "valve.retic_front_garden_beds", 10, 0.6, "manual"),
+    ],
+  };
+}
 
 export const SUN = {
   configured: true,

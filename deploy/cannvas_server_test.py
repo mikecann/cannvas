@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.machinery import SourceFileLoader
@@ -128,6 +129,7 @@ class FakeUpstream(BaseHTTPRequestHandler):
     camera_works = False
     vacuum_has_rooms = False
     history_fails = False
+    history_response: list[list[dict[str, object]]] = []
     home = (-33.65432, 115.34567)
 
     def date_time_string(self, timestamp: float | None = None) -> str:
@@ -196,7 +198,7 @@ class FakeUpstream(BaseHTTPRequestHandler):
             if FakeUpstream.history_fails:
                 self.reply(500, b"{}", "application/json")
             else:
-                self.reply(200, b"[]", "application/json")
+                self.reply(200, json.dumps(FakeUpstream.history_response).encode(), "application/json")
         elif self.path == "/redirect":
             self.send_response(302)
             self.send_header("Location", FakeUpstream.redirect_to)
@@ -300,6 +302,8 @@ class CannvasServerTest(unittest.TestCase):
         FakeUpstream.camera_works = False
         FakeUpstream.vacuum_has_rooms = False
         FakeUpstream.history_fails = False
+        FakeUpstream.history_response = []
+        self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=0.0, has_open=False)
         self.module._VIDEO_DOWN_UNTIL = 0.0
         self.module.VIDEO_URL = self.upstream_url
         self.module.VOICE_URL = self.voice_url
@@ -770,6 +774,101 @@ class CannvasServerTest(unittest.TestCase):
         forecast = [path for path, _ in FakeUpstream.requests if path.startswith("/forecast?")]
         self.assertEqual(len(forecast), 2)
         self.assertIn("latitude=-31.95&longitude=115.86", forecast[1])
+
+    def test_retic_runs_debounces_classifies_and_caches(self) -> None:
+        response, body = self.request("GET", "/api/retic/runs")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(json.loads(body), {"configured": False})
+
+        self.connect_home_assistant()
+        now = datetime.now(self.module.SOLAR_ZONE)
+        today = now.date().isoformat()
+        # 6:00 am scheduled run with tuya-local 0.1s bounce + 9:30 am manual run + 1s stray echo.
+        FakeUpstream.history_response = [
+            [
+                {"entity_id": "script.retic_run_schedule", "state": "off", "last_changed": f"{today}T00:00:00+08:00"},
+                {"state": "on", "last_changed": f"{today}T06:00:02+08:00"},
+                {"state": "off", "last_changed": f"{today}T06:13:02+08:00"},
+            ],
+            [
+                {"entity_id": "valve.retic_back_grass_right", "state": "closed", "last_changed": f"{today}T00:00:00+08:00"},
+                {"state": "open", "last_changed": f"{today}T06:00:03+08:00"},
+                {"state": "closed", "last_changed": f"{today}T06:00:03.200000+08:00"},
+                {"state": "open", "last_changed": f"{today}T06:00:03.600000+08:00"},
+                {"state": "closed", "last_changed": f"{today}T06:08:03+08:00"},
+                {"state": "open", "last_changed": f"{today}T06:08:03.200000+08:00"},
+                {"state": "closed", "last_changed": f"{today}T06:08:03.500000+08:00"},
+            ],
+            [
+                {"entity_id": "valve.retic_front_grass", "state": "closed", "last_changed": f"{today}T00:00:00+08:00"},
+                {"state": "open", "last_changed": f"{today}T06:08:03+08:00"},
+                {"state": "closed", "last_changed": f"{today}T06:13:04+08:00"},
+                # Short stray echo (< 20s) should be dropped.
+                {"state": "open", "last_changed": f"{today}T08:00:00+08:00"},
+                {"state": "closed", "last_changed": f"{today}T08:00:02+08:00"},
+                # Manual run outside the schedule window.
+                {"state": "open", "last_changed": f"{today}T09:30:00+08:00"},
+                {"state": "closed", "last_changed": f"{today}T09:35:00+08:00"},
+            ],
+        ]
+        # Set up rates on sensor.retic_dryness so mm is computed.
+        self.override_states({
+            "entity_id": "sensor.retic_dryness",
+            "state": today,
+            "attributes": {
+                "short": {},
+                "setup": {
+                    "valve.retic_back_grass_right": {"rate": 0.6, "trigger": 7.0},
+                    "valve.retic_front_grass": {"rate": 0.7, "trigger": 7.0},
+                },
+            },
+        })
+
+        # Pass fixed now after 9:35 am Perth so all timestamps fall within the window.
+        fixed_now = datetime.fromisoformat(f"{today}T12:00:00+08:00")
+        result = self.module.retic_runs({"url": self.upstream_url, "token": "t" * 40}, now=fixed_now)
+        self.assertEqual(result["configured"], True)
+        self.assertEqual(result["runs"], [
+            {
+                "entityId": "valve.retic_back_grass_right",
+                "startAt": f"{today}T06:00:03+08:00",
+                "endAt": f"{today}T06:08:03+08:00",
+                "minutes": 8.0,
+                "mm": 4.8,
+                "kind": "scheduled",
+                "open": False,
+            },
+            {
+                "entityId": "valve.retic_front_grass",
+                "startAt": f"{today}T06:08:03+08:00",
+                "endAt": f"{today}T06:13:04+08:00",
+                "minutes": 5.0,
+                "mm": 3.5,
+                "kind": "scheduled",
+                "open": False,
+            },
+            {
+                "entityId": "valve.retic_front_grass",
+                "startAt": f"{today}T09:30:00+08:00",
+                "endAt": f"{today}T09:35:00+08:00",
+                "minutes": 5.0,
+                "mm": 3.5,
+                "kind": "manual",
+                "open": False,
+            },
+        ])
+        # Second HTTP call serves from cache without hitting HA history again.
+        self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=0.0, has_open=False)
+        FakeUpstream.requests.clear()
+        response, body = self.request("GET", "/api/retic/runs")
+        self.assertEqual(response.status, 200)
+        self.assertTrue(json.loads(body)["configured"])
+        self.request("GET", "/api/retic/runs")
+        self.assertEqual(len([path for path, _ in FakeUpstream.requests if path.startswith("/api/history/")]), 1)
+        # Starting a manual run invalidates the cache.
+        self.post_json("/api/retic/run", {"entityId": "valve.retic_front_grass", "minutes": 5})
+        self.request("GET", "/api/retic/runs")
+        self.assertEqual(len([path for path, _ in FakeUpstream.requests if path.startswith("/api/history/")]), 2)
 
     def override_states(self, *states: dict[str, object]) -> None:
         FakeUpstream.state_overrides = {str(state["entity_id"]): state for state in states}

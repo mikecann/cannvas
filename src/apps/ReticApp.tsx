@@ -1,13 +1,19 @@
-import { CircleCheck, Info, ListX, LoaderCircle, Minus, Plus, RotateCcw, Settings, Square, TriangleAlert } from "lucide-react";
+import { ChevronLeft, ChevronRight, CircleCheck, Info, ListX, LoaderCircle, Minus, Plus, RotateCcw, Settings, Square, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorText, readJsonResponse } from "../lib/http";
 import {
+  buildReticChartDays,
+  computeChartMaxMinutes,
   editQueue,
   everyLabel,
+  formatBarMinutes,
   formatMm,
+  formatRunMinutes,
+  formatRunTime,
+  getZoneColor,
   minutesLeftLabel,
-  perthDate,
   predictedSkip,
+  type ReticChartDay,
   type ReticOutlook,
   reticOutlook,
   type ReticQueueEdit,
@@ -18,7 +24,6 @@ import {
   type ReticMode,
   type ReticScheduleDraft,
   type RunMark,
-  runMarks,
   sameSchedule,
   scheduleDraft,
   scheduleLabel,
@@ -30,6 +35,7 @@ import {
 import { dailyRain, type HourlyRain, rainAroundRun } from "../lib/reticRain";
 import { useRetic } from "../lib/useRetic";
 import { useReticRain } from "../lib/useReticRain";
+import { useReticRuns } from "../lib/useReticRuns";
 
 type QueueEdit = { id: number; edit: ReticQueueEdit };
 
@@ -40,6 +46,7 @@ const PENDING_LIMIT_MS = 10_000;
 export function ReticApp() {
   const { state, refresh } = useRetic(5000);
   const rain = useReticRain();
+  const { runs, refresh: refreshRuns } = useReticRuns();
   // Edits sent but not yet seen in a refresh, laid over the queue so taps show at once.
   const [edits, setEdits] = useState<QueueEdit[]>([]);
   // The zone a tap is starting, until it opens.
@@ -50,11 +57,14 @@ export function ReticApp() {
   const [error, setError] = useState<string | null>(null);
   // The schedule panel: what it does, or straight to changing it.
   const [panel, setPanel] = useState<"info" | "edit" | null>(null);
+  // The day tapped on the 7-day graph to view its section-by-section timeline.
+  const [selectedDate, setSelectedDate] = useState<string | null>(null);
   const timers = useRef<number[]>([]);
   const nextEdit = useRef(0);
   // Requests go one at a time, in the order they were tapped.
   const chain = useRef<Promise<void>>(Promise.resolve());
   const waiting = useRef({ starting, stopping, switchPending });
+  const prevAnyOpen = useRef<boolean | null>(null);
 
   useEffect(() => {
     waiting.current = { starting, stopping, switchPending };
@@ -70,7 +80,9 @@ export function ReticApp() {
     if (switchPending != null && retic.enabled === switchPending) setSwitchPending(null);
     if (starting && retic.zones?.some(({ entityId, open }) => open && entityId === starting)) setStarting(null);
     if (stopping && !anyOpen && !retic.queue?.length) setStopping(false);
-  }, [retic, anyOpen, starting, stopping, switchPending]);
+    if (prevAnyOpen.current !== null && prevAnyOpen.current !== anyOpen) void refreshRuns();
+    prevAnyOpen.current = anyOpen;
+  }, [retic, anyOpen, starting, stopping, switchPending, refreshRuns]);
 
   /** Refreshes while Home Assistant moves the valve, and says so if nothing happens. */
   function watch(stillWaiting: () => boolean, giveUp: () => void, message: string) {
@@ -146,6 +158,14 @@ export function ReticApp() {
 
   // Zones waiting behind the one watering.
   const waitingCount = running ? Math.max(queue.length - 1, 0) : queue.length;
+  const runRain = retic && rain ? rainAroundRun(rain, retic.schedule?.nextRun ?? null) : null;
+  const willSkip = retic ? predictedSkip(retic, runRain) != null : false;
+  const chartDays = retic?.configured ? buildReticChartDays({ retic, rainDays: rain ? dailyRain(rain) : [], runs, willSkip }) : [];
+
+  function openDayDetail(date: string) {
+    setSelectedDate(date);
+    void refreshRuns();
+  }
 
   return (
     <section className="retic-app">
@@ -159,10 +179,12 @@ export function ReticApp() {
           <AnswerCard
             retic={retic}
             rain={rain}
+            chartDays={chartDays}
             switchPending={switchPending}
             onSwitch={(enabled) => void setEnabled(enabled)}
             onInfo={() => setPanel("info")}
             onSettings={() => setPanel("edit")}
+            onSelectDay={openDayDetail}
           />
           {error && <div className="retic-alert error" role="alert">{error}</div>}
           {retic.available && (retic.zones ?? []).some(({ state }) => state == null) && (
@@ -204,24 +226,35 @@ export function ReticApp() {
           )}
           <HealthLine retic={retic} />
           {panel && <ScheduleInfo retic={retic} rain={rain} refresh={refresh} startEditing={panel === "edit"} onClose={() => setPanel(null)} />}
+          {selectedDate && (
+            <DayRunsDialog
+              retic={retic}
+              days={chartDays}
+              selectedDate={selectedDate}
+              runsLoaded={runs !== null}
+              onSelectDate={setSelectedDate}
+              onClose={() => setSelectedDate(null)}
+            />
+          )}
         </>
       )}
     </section>
   );
 }
 
-function AnswerCard({ retic, rain, switchPending, onSwitch, onInfo, onSettings }: {
+function AnswerCard({ retic, rain, chartDays, switchPending, onSwitch, onInfo, onSettings, onSelectDay }: {
   retic: ReticStatus;
   rain: HourlyRain | null;
+  chartDays: ReticChartDay[];
   /** The state the switch is being moved to, or null. */
   switchPending: boolean | null;
   onSwitch: (enabled: boolean) => void;
   onInfo: () => void;
   onSettings: () => void;
+  onSelectDay: (date: string) => void;
 }) {
   const runRain = rain ? rainAroundRun(rain, retic.schedule?.nextRun ?? null) : null;
   const outlook: ReticOutlook = reticOutlook(retic, runRain, Date.now(), rain != null);
-  const willSkip = predictedSkip(retic, runRain) != null;
   return (
     <article className={`retic-answer ${outlook.tone}`}>
       <div className="retic-answer-top">
@@ -237,7 +270,7 @@ function AnswerCard({ retic, rain, switchPending, onSwitch, onInfo, onSettings }
           <MasterSwitch enabled={retic.enabled ?? null} pending={switchPending} onChange={onSwitch} />
         </div>
       </div>
-      <RainChart rain={rain} marks={runMarks(retic, willSkip)} />
+      <WateringChart days={chartDays} onSelectDay={onSelectDay} />
     </article>
   );
 }
@@ -260,73 +293,278 @@ function MasterSwitch({ enabled, pending, onChange }: { enabled: boolean | null;
   );
 }
 
-// The graph: the last three weeks, today and the next three days.
-const PAST_DAYS = 21;
-const AHEAD_DAYS = 3;
-const CHART = { width: 932, plot: 850, top: 30, height: 220, max: 20, bar: 22 };
+// The 7-day watering chart + 3-day forecast, scaled to the 932 px answer card.
+const CHART = { width: 932, plot: 846, top: 56, height: 196, bar: 44 };
 
-const MARK_LABELS: [RunMark, string][] = [["watered", "Watered"], ["stopped", "Stopped early"], ["skipped", "Skipped"], ["next", "Next"]];
+const LEGEND_ITEMS: [string, string][] = [
+  ["#1d6fa5", "Back grass"],
+  ["#1c9a7c", "Garden beds"],
+  ["#58a6d8", "Front grass"],
+  ["#b9cddd", "Rain"],
+];
 
-function RainChart({ rain, marks }: { rain: HourlyRain | null; marks: Map<string, RunMark> }) {
-  const now = Date.now();
-  const today = perthDate(now);
-  const totals = new Map((rain ? dailyRain(rain, now) : []).map(({ date, mm }) => [date, mm]));
-  // Noon keeps each step on the right date whatever the time of day.
-  const noon = Date.parse(`${today}T12:00:00+08:00`);
-  const days = Array.from({ length: PAST_DAYS + 1 + AHEAD_DAYS }, (_, index) => {
-    const time = noon + (index - PAST_DAYS) * 86_400_000;
-    const date = perthDate(time);
-    return { date, time, mm: totals.get(date) ?? null, forecast: date > today, monday: new Date(time).getUTCDay() === 1 };
-  });
-  const column = CHART.plot / days.length;
+function describeDayButton(day: ReticChartDay): string {
+  const parts = [day.fullLabel];
+  if (day.totalMinutes > 0) parts.push(`${formatRunMinutes(day.totalMinutes)} watered`);
+  else if (day.mark === "next") parts.push("next scheduled watering");
+  else if (day.mark === "next-skip") parts.push("scheduled watering expected to skip");
+  else if (day.mark === "skipped") parts.push("watering skipped");
+  if (day.rainMm != null && day.rainMm >= 0.1) parts.push(`${day.rainMm.toFixed(1)} mm rain${day.isForecast ? " forecast" : ""}`);
+  return parts.join(", ");
+}
+
+function WateringChart({ days, onSelectDay }: { days: ReticChartDay[]; onSelectDay: (date: string) => void }) {
+  const maxMinutes = computeChartMaxMinutes(days);
+  const column = CHART.plot / Math.max(days.length, 1);
   const base = CHART.top + CHART.height;
-  const todayIndex = PAST_DAYS;
-  const shown = new Set(MARK_LABELS.map(([kind]) => kind).filter((kind) => [...marks.values()].some((mark) => mark === kind || (kind === "next" && mark === "next-skip"))));
+  const todayIndex = days.findIndex((day) => day.isToday);
+  const forecastStart = todayIndex >= 0 ? (todayIndex + 1) * column + 2 : null;
 
   return (
     <div className="retic-chart">
-      <svg viewBox={`0 0 ${CHART.width} ${base + 96}`} role="img" aria-label="Rain each day for the last three weeks and the next three, with the schedule's runs">
-        {/* Shared by every "stopped early" mark, including the legend's. */}
+      <svg viewBox={`0 0 ${CHART.width} ${base + 56}`} role="group" aria-label="Watering each day for the last seven days and the next three">
         <defs><clipPath id="retic-half-drop"><rect x="0" y="12.5" width="24" height="12" /></clipPath></defs>
-        <rect className="today-band" x={todayIndex * column + 1} y={4} width={column - 2} height={base + 64} rx={12} />
-        <rect className="forecast-box" x={(todayIndex + 1) * column + 1} y={CHART.top - 10} width={CHART.plot - (todayIndex + 1) * column - 2} height={CHART.height + 10} rx={10} />
-        {[10, 20].map((value) => {
-          const y = base - (value / CHART.max) * CHART.height;
+        {forecastStart != null && forecastStart < CHART.plot - 4 && (
+          <rect className="forecast-box" x={forecastStart} y={CHART.top - 10} width={CHART.plot - forecastStart - 2} height={CHART.height + 10} rx={12} />
+        )}
+        {[maxMinutes / 2, maxMinutes].map((value) => {
+          const y = base - (value / maxMinutes) * CHART.height;
           return (
             <g key={value}>
               <line className="grid" x1={0} x2={CHART.plot} y1={y} y2={y} />
-              <text className="axis" x={CHART.plot + 10} y={y + 6}>{value} mm</text>
+              <text className="axis" x={CHART.plot + 10} y={y + 6}>{value} min</text>
             </g>
           );
         })}
         <line className="baseline" x1={0} x2={CHART.plot} y1={base} y2={base} />
         {days.map((day, index) => {
-          const x = index * column + (column - CHART.bar) / 2;
-          const mark = marks.get(day.date);
-          const label = day.monday && Math.abs(index - todayIndex) > 2
-            ? new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Perth", day: "numeric", month: "short" }).format(day.time)
-            : null;
-          const height = day.mm && day.mm > 0 ? Math.max(4, (Math.min(day.mm, CHART.max) / CHART.max) * CHART.height) : 0;
+          const cx = index * column + column / 2;
+          const x = cx - CHART.bar / 2;
+          let yCursor = base;
+          const segments = day.segments.map((segment, segIndex) => {
+            const rawHeight = Math.max(4, (segment.minutes / maxMinutes) * CHART.height);
+            const y = Math.max(CHART.top, yCursor - rawHeight);
+            const actualHeight = Math.max(2, yCursor - y - 2);
+            yCursor = y;
+            return {
+              entityId: segment.entityId,
+              y,
+              height: actualHeight,
+              radius: segIndex === day.segments.length - 1 ? 7 : 2,
+            };
+          });
+          const hasBar = day.totalMinutes > 0 && segments.length > 0;
+          const showMark = !hasBar && day.mark != null && day.mark !== "watered" && day.mark !== "stopped";
+          const hasRain = day.rainMm != null && day.rainMm >= 0.1;
+          const rainY = hasBar
+            ? Math.max(4, yCursor - 56)
+            : showMark
+              ? base - 76
+              : base - 38;
+
           return (
-            <g key={day.date}>
-              {day.monday && index > 0 && <line className="week" x1={index * column} x2={index * column} y1={CHART.top - 6} y2={base} />}
-              {height > 0 && <rect className={day.forecast ? "bar forecast" : "bar"} x={x} y={base - height} width={CHART.bar} height={height} rx={5} />}
-              {day.mm != null && day.mm >= 3 && <text className="value" x={x + CHART.bar / 2} y={base - height - 9} textAnchor="middle">{formatMm(day.mm).replace(" mm", "")}</text>}
-              {mark ? <MarkIcon kind={mark} x={index * column + column / 2} y={base + 30} /> : <circle className="dot" cx={index * column + column / 2} cy={base + 8} r={1.6} />}
-              {label && <text className="week-label" x={index * column + 4} y={base + 86}>{label}</text>}
+            <g
+              key={day.date}
+              className={`day-col${day.isToday ? " is-today" : ""}`}
+              role="button"
+              tabIndex={0}
+              aria-label={describeDayButton(day)}
+              onClick={() => onSelectDay(day.date)}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") {
+                  event.preventDefault();
+                  onSelectDay(day.date);
+                }
+              }}
+            >
+              <rect className="col-hit" x={index * column + 3} y={4} width={column - 6} height={base + 48} rx={14} />
+              {segments.map((segment) => (
+                <rect
+                  key={segment.entityId}
+                  x={x}
+                  y={segment.y}
+                  width={CHART.bar}
+                  height={segment.height}
+                  rx={segment.radius}
+                  fill={getZoneColor(segment.entityId)}
+                />
+              ))}
+              {hasBar && (
+                <text className="bar-minutes" x={cx} y={yCursor - 10} textAnchor="middle">
+                  {formatBarMinutes(day.totalMinutes)}
+                </text>
+              )}
+              {showMark && day.mark && <MarkIcon kind={day.mark} x={cx} y={base - 25} />}
+              {hasRain && day.rainMm != null && (
+                <g>
+                  <rect className={day.isForecast ? "rain-pill forecast" : "rain-pill"} x={cx - 28} y={rainY} width={56} height={24} rx={12} />
+                  <text className="rain-pill-text" x={cx} y={rainY + 17} textAnchor="middle">{day.rainMm.toFixed(1)}</text>
+                </g>
+              )}
+              {day.isToday ? (
+                <>
+                  <rect className="today-pill" x={cx - 37} y={base + 14} width={74} height={30} rx={15} />
+                  <text className="today-label" x={cx} y={base + 35} textAnchor="middle">Today</text>
+                </>
+              ) : (
+                <text className="dow-label" x={cx} y={base + 35} textAnchor="middle">{day.shortLabel}</text>
+              )}
             </g>
           );
         })}
-        <rect className="today-pill" x={todayIndex * column + column / 2 - 38} y={base + 64} width={76} height={30} rx={15} />
-        <text className="today-label" x={todayIndex * column + column / 2} y={base + 85} textAnchor="middle">Today</text>
       </svg>
-      {shown.size > 0 && (
-        <div className="retic-legend">
-          {MARK_LABELS.filter(([kind]) => shown.has(kind)).map(([kind, label]) => (
-            <span key={kind}><svg viewBox="0 0 24 24" aria-hidden="true"><MarkPaths kind={kind} /></svg>{label}</span>
-          ))}
+      <div className="retic-legend">
+        {LEGEND_ITEMS.map(([color, label]) => (
+          <span key={label}><i className="retic-swatch" style={{ background: color }} aria-hidden="true" />{label}</span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function summarizeDayHeader(day: ReticChartDay, startTime: string | null): string {
+  const parts: string[] = [];
+  if (day.totalMinutes > 0) parts.push(`${formatRunMinutes(day.totalMinutes)} total`);
+  if (day.avgMm != null && day.avgMm > 0) parts.push(`~${day.avgMm.toFixed(1)} mm`);
+  if (day.rainMm != null && day.rainMm >= 0.1) parts.push(`${day.rainMm.toFixed(1)} mm rain${day.isForecast ? " forecast" : ""}`);
+  if (parts.length > 0) return parts.join(" · ");
+  if (day.mark === "next" || day.mark === "next-skip") {
+    const start = startLabel(startTime);
+    return start ? `Scheduled ${start}` : "Scheduled";
+  }
+  if (day.historyEntry?.result === "skipped") return "Skipped";
+  return day.isForecast ? "No rain forecast" : "Dry day";
+}
+
+function describeEmptyDay(day: ReticChartDay, retic: ReticStatus, runsLoaded: boolean): string {
+  const start = startLabel(retic.schedule?.start ?? null);
+  if (day.isForecast) {
+    if (day.mark === "next") {
+      const modeHint = retic.schedule?.mode === "smart" ? " · Auto checks soil dryness" : "";
+      return `${start ? `Scheduled ${start}` : "Watering scheduled"}${modeHint}`;
+    }
+    if (day.mark === "next-skip") return `${start ? `Scheduled ${start}` : "Watering scheduled"} · expected to skip for rain`;
+    if (day.rainMm != null && day.rainMm >= 0.1) return `${day.rainMm.toFixed(1)} mm rain forecast`;
+    return "No watering scheduled and no rain forecast";
+  }
+  if (day.historyEntry?.result === "skipped") {
+    return day.historyEntry.reason
+      ? `Scheduled watering skipped — ${day.historyEntry.reason}`
+      : "Scheduled watering skipped";
+  }
+  if (!runsLoaded) return "Loading watering history…";
+  if (day.rainMm != null && day.rainMm >= 0.1) return `No watering recorded · ${day.rainMm.toFixed(1)} mm rain`;
+  return "No watering recorded";
+}
+
+function DayRunsDialog({ retic, days, selectedDate, runsLoaded, onSelectDate, onClose }: {
+  retic: ReticStatus;
+  days: ReticChartDay[];
+  selectedDate: string;
+  runsLoaded: boolean;
+  onSelectDate: (date: string) => void;
+  onClose: () => void;
+}) {
+  const index = days.findIndex((day) => day.date === selectedDate);
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") onClose();
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onClose]);
+
+  if (index < 0) return null;
+  const day = days[index];
+  const zoneNames = new Map((retic.zones ?? []).map(({ entityId, name }) => [entityId, name]));
+  const scheduledRuns = day.runs.filter((run) => run.kind === "scheduled");
+  const scheduledMinutes = scheduledRuns.reduce((sum, run) => sum + run.minutes, 0);
+  const timelineLabel = day.historyEntry?.result === "stopped"
+    ? "stopped early"
+    : retic.schedule?.mode === "smart"
+      ? "auto run"
+      : "scheduled";
+
+  return (
+    <div className="dialog-backdrop" role="presentation" onPointerDown={onClose}>
+      <section
+        className="dialog-card retic-day-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="retic-day-title"
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        <div className="retic-day-head">
+          <div>
+            <h2 id="retic-day-title">{day.fullLabel}</h2>
+            <p className="retic-day-summary">{summarizeDayHeader(day, retic.schedule?.start ?? null)}</p>
+          </div>
+          <div className="retic-day-nav">
+            <button
+              className="retic-day-step"
+              disabled={index <= 0}
+              onClick={() => onSelectDate(days[index - 1].date)}
+              aria-label="Previous day"
+            >
+              <ChevronLeft aria-hidden="true" />
+            </button>
+            <button
+              className="retic-day-step"
+              disabled={index >= days.length - 1}
+              onClick={() => onSelectDate(days[index + 1].date)}
+              aria-label="Next day"
+            >
+              <ChevronRight aria-hidden="true" />
+            </button>
+          </div>
         </div>
-      )}
+
+        {scheduledRuns.length > 0 && (
+          <div className="retic-day-timeline">
+            <div className="retic-day-track" aria-hidden="true">
+              {scheduledRuns.map((run) => (
+                <div
+                  key={`${run.entityId}-${run.startAt}`}
+                  className="retic-day-seg"
+                  style={{ flex: Math.max(run.minutes, 0.5), background: getZoneColor(run.entityId) }}
+                />
+              ))}
+            </div>
+            <div className="retic-day-times">
+              <span>{formatRunTime(scheduledRuns[0].startAt)}</span>
+              <span>{formatRunMinutes(scheduledMinutes)} {timelineLabel}</span>
+              <span>{scheduledRuns[scheduledRuns.length - 1].open ? "now" : formatRunTime(scheduledRuns[scheduledRuns.length - 1].endAt)}</span>
+            </div>
+          </div>
+        )}
+
+        {day.runs.length > 0 ? (
+          <div className="retic-day-runs">
+            {day.runs.map((run) => (
+              <div key={`${run.entityId}-${run.startAt}`} className="retic-day-row">
+                <span className="retic-day-dot" style={{ background: getZoneColor(run.entityId) }} aria-hidden="true" />
+                <div className="retic-day-row-text">
+                  <strong>
+                    {zoneNames.get(run.entityId) ?? run.entityId}
+                    {run.kind === "manual" && <span className="retic-day-tag"> · Manual</span>}
+                    {run.open && <span className="retic-day-live"> · Watering now</span>}
+                  </strong>
+                  <span>{formatRunTime(run.startAt)} – {run.open ? "now" : formatRunTime(run.endAt)}</span>
+                </div>
+                <div className="retic-day-dur">
+                  <strong>{formatRunMinutes(run.minutes)}</strong>
+                  {run.mm != null && <small>{formatMm(run.mm)}</small>}
+                </div>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="retic-day-empty">{describeEmptyDay(day, retic, runsLoaded)}</p>
+        )}
+
+        <button className="button primary retic-day-done" onClick={onClose}>Done</button>
+      </section>
     </div>
   );
 }
