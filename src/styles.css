@@ -1133,7 +1133,7 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .retic-swatch { width: 15px; height: 15px; border-radius: 4px; display: inline-block; flex: 0 0 auto; }
 
 /* Day detail timeline sheet, opened by tapping any day on the watering graph. */
-.retic-day-card { width: min(92vw, 760px); text-align: left; }
+.retic-day-card { width: min(92vw, 760px); text-align: left; outline: none; }
 .retic-day-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
 .retic-day-head h2 { margin: 0; font: 700 2.1rem/1.1 "Fraunces", serif; letter-spacing: -.02em; }
 .retic-day-summary { margin: 6px 0 0; color: #1f6fa6; font-size: 1.25rem; font-weight: 700; }
@@ -1143,6 +1143,8 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .retic-day-step:active:not(:disabled) { transform: scale(.94); background: #f0eae0; }
 .retic-day-step:disabled { opacity: .35; cursor: default; }
 .retic-day-timeline { margin: 20px 0 16px; padding: 16px 18px; border-radius: 18px; background: #f7f3ec; }
+.retic-day-note { margin: 16px 0 12px; padding: 12px 16px; border-radius: 14px; background: #f7f3ec; color: var(--muted); font-size: 1.05rem; font-weight: 600; line-height: 1.4; }
+.retic-day-note + .retic-day-runs { margin-top: 0; }
 .retic-day-track { display: flex; height: 28px; border-radius: 10px; overflow: hidden; gap: 3px; }
 .retic-day-seg { height: 100%; border-radius: 5px; }
 .retic-day-times { margin-top: 10px; display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 1.05rem; font-weight: 700; }
