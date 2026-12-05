@@ -341,3 +341,171 @@ export function runMarks(status: ReticStatus, willSkip: boolean): Map<string, Ru
   }
   return marks;
 }
+
+/** One zone watering run from Home Assistant's valve history. */
+export type ReticZoneRun = {
+  entityId: string;
+  startAt: string;
+  endAt: string;
+  minutes: number;
+  mm: number | null;
+  kind: "scheduled" | "manual";
+  open?: boolean;
+};
+
+export type ReticZoneSegment = {
+  entityId: string;
+  minutes: number;
+};
+
+export type ReticChartDay = {
+  date: string;
+  /** Short weekday ("Sun") or "Today" for today. */
+  shortLabel: string;
+  /** Heading for the day detail sheet ("Today · Sat 5 Dec", "Tomorrow · Sun 6 Dec", "Fri 4 Dec"). */
+  fullLabel: string;
+  isToday: boolean;
+  isForecast: boolean;
+  rainMm: number | null;
+  mark: RunMark | null;
+  historyEntry: ReticRun | null;
+  runs: ReticZoneRun[];
+  /** Minutes per zone in zone order, for stacked bars. */
+  segments: ReticZoneSegment[];
+  totalMinutes: number;
+  /** Average mm applied across all zones, or null when zone rates are unknown. */
+  avgMm: number | null;
+};
+
+const ZONE_COLORS: Record<string, string> = {
+  "valve.retic_back_grass_right": "#1d6fa5",
+  "valve.retic_back_grass_left": "#2d8bc9",
+  "valve.retic_back_flower_beds": "#1c9a7c",
+  "valve.retic_front_garden_beds": "#4da792",
+  "valve.retic_front_grass": "#58a6d8",
+};
+
+/** Colour for one retic zone on the stacked bar chart and day timeline. */
+export function getZoneColor(entityId: string): string {
+  return ZONE_COLORS[entityId] ?? "#2f7fb8";
+}
+
+/** "6:00 am", "9:31 am" in Perth time from an ISO timestamp. */
+export function formatRunTime(iso: string): string {
+  const time = Date.parse(iso);
+  if (!Number.isFinite(time)) return "";
+  return new Intl.DateTimeFormat("en-AU", { timeZone: ZONE, hour: "numeric", minute: "2-digit" })
+    .format(time).replace(/\s/g, " ").toLowerCase();
+}
+
+/** "9 min", "<1 min". */
+export function formatRunMinutes(minutes: number): string {
+  return minutes < 0.5 ? "<1 min" : `${Math.round(minutes)} min`;
+}
+
+/** "43m", "<1m". */
+export function formatBarMinutes(minutes: number): string {
+  return minutes < 0.5 ? "<1m" : `${Math.round(minutes)}m`;
+}
+
+/** Y-axis ceiling in minutes: 60 min by default, stepping up in 30-min increments if a day runs longer. */
+export function computeChartMaxMinutes(days: Pick<ReticChartDay, "totalMinutes">[]): number {
+  const peak = days.reduce((max, day) => Math.max(max, day.totalMinutes), 0);
+  return peak <= 60 ? 60 : Math.ceil(peak / 30) * 30;
+}
+
+const roundTenths = (value: number) => Math.round(value * 10) / 10;
+
+/** Builds the 7-day history + 3-day forecast series for the watering chart and day detail sheet. */
+export function buildReticChartDays({
+  retic,
+  rainDays,
+  runs,
+  willSkip,
+  now = Date.now(),
+  pastDays = 6,
+  aheadDays = 3,
+}: {
+  retic: ReticStatus;
+  rainDays: { date: string; mm: number }[];
+  runs: ReticZoneRun[] | null;
+  willSkip: boolean;
+  now?: number;
+  pastDays?: number;
+  aheadDays?: number;
+}): ReticChartDay[] {
+  const today = perthDate(now);
+  const noon = Date.parse(`${today}T12:00:00+08:00`);
+  const tomorrow = perthDate(noon + DAY_MS);
+  const marks = runMarks(retic, willSkip);
+  const rainByDate = new Map(rainDays.map(({ date, mm }) => [date, mm]));
+
+  const historyByDate = new Map<string, ReticRun>();
+  for (const entry of retic.history ?? []) {
+    const at = Date.parse(entry.at);
+    if (Number.isFinite(at)) historyByDate.set(perthDate(at), entry);
+  }
+
+  const runsByDate = new Map<string, ReticZoneRun[]>();
+  for (const run of runs ?? []) {
+    const at = Date.parse(run.startAt);
+    if (!Number.isFinite(at)) continue;
+    const date = perthDate(at);
+    const list = runsByDate.get(date);
+    if (list) list.push(run);
+    else runsByDate.set(date, [run]);
+  }
+
+  const zoneOrder = (retic.zones ?? []).map(({ entityId }) => entityId);
+  const zoneCount = Math.max(zoneOrder.length, 1);
+
+  return Array.from({ length: pastDays + 1 + aheadDays }, (_, index) => {
+    const time = noon + (index - pastDays) * DAY_MS;
+    const date = perthDate(time);
+    const isToday = date === today;
+    const isForecast = date > today;
+    const shortDow = new Intl.DateTimeFormat("en-AU", { timeZone: ZONE, weekday: "short" }).format(time);
+    const datePart = new Intl.DateTimeFormat("en-AU", { timeZone: ZONE, weekday: "short", day: "numeric", month: "short" })
+      .format(time).replace(",", "");
+    const fullLabel = isToday
+      ? `Today · ${datePart}`
+      : date === tomorrow
+        ? `Tomorrow · ${datePart}`
+        : datePart;
+
+    const dayRuns = isForecast ? [] : (runsByDate.get(date) ?? []);
+    const byZone = new Map<string, number>();
+    let totalMinutes = 0;
+    let totalZoneMm = 0;
+    let hasMm = false;
+    for (const run of dayRuns) {
+      byZone.set(run.entityId, (byZone.get(run.entityId) ?? 0) + run.minutes);
+      totalMinutes += run.minutes;
+      if (run.mm != null) {
+        totalZoneMm += run.mm;
+        hasMm = true;
+      }
+    }
+
+    const orderedIds = [...zoneOrder, ...[...byZone.keys()].filter((id) => !zoneOrder.includes(id))];
+    const segments: ReticZoneSegment[] = orderedIds.flatMap((entityId) => {
+      const minutes = byZone.get(entityId) ?? 0;
+      return minutes > 0 ? [{ entityId, minutes: roundTenths(minutes) }] : [];
+    });
+
+    return {
+      date,
+      shortLabel: isToday ? "Today" : shortDow,
+      fullLabel,
+      isToday,
+      isForecast,
+      rainMm: rainByDate.get(date) ?? null,
+      mark: marks.get(date) ?? null,
+      historyEntry: historyByDate.get(date) ?? null,
+      runs: dayRuns,
+      segments,
+      totalMinutes: roundTenths(totalMinutes),
+      avgMm: hasMm ? roundTenths(totalZoneMm / zoneCount) : null,
+    };
+  });
+}

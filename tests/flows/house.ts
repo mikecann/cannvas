@@ -9,7 +9,7 @@ import type { HomeAssistantEntity, NetworkStatus } from "../../src/lib/homeAssis
 import type { LightsStatus } from "../../src/lib/lights";
 import type { ReticScheduleDraft, ReticStatus } from "../../src/lib/retic";
 import type { SolarStatus } from "../../src/lib/solar";
-import { car, carHistory, homeEntities, LIVING_ROOM_LIGHTS, lightStrings, lights, network, RETIC_RAIN, retic, solar, SUN } from "./fixtures";
+import { car, carHistory, homeEntities, LIVING_ROOM_LIGHTS, lightStrings, lights, network, RETIC_RAIN, retic, reticRuns, solar, SUN } from "./fixtures";
 
 type Body = Record<string, unknown>;
 type Reply = { status: number; json?: unknown; text?: string; contentType?: string };
@@ -195,6 +195,8 @@ export class FakeHouse {
         return ok(this.retic);
       case "GET /api/retic/rain":
         return ok(RETIC_RAIN);
+      case "GET /api/retic/runs":
+        return ok(reticRuns());
       case "POST /api/retic/schedule": {
         const draft = body as ReticScheduleDraft;
         const schedule = this.retic.schedule;

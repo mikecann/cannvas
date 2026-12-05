@@ -1106,18 +1106,21 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 
 .retic-chart { margin-top: 24px; padding-top: 18px; border-top: 1px solid #eee7dc; }
 .retic-chart > svg { display: block; width: 100%; height: auto; }
-.retic-chart .today-band { fill: #f5efe5; }
-.retic-chart .forecast-box { fill: none; stroke: #c9d6e0; stroke-dasharray: 5 5; }
-.retic-chart .grid { stroke: #e4ddd1; stroke-dasharray: 2 5; }
-.retic-chart .baseline { stroke: #d9d1c4; }
-.retic-chart .week { stroke: #ebe4d8; }
-.retic-chart .dot { fill: #cfc7ba; }
-.retic-chart .bar { fill: #b9cddd; }
-.retic-chart .bar.forecast { fill: #dfe9f1; stroke: #9fb9cf; stroke-dasharray: 4 3; }
+.retic-chart .forecast-box { fill: none; stroke: #c9d6e0; stroke-dasharray: 6 5; stroke-width: 1.6; }
+.retic-chart .grid { stroke: #e4ddd1; stroke-dasharray: 3 5; stroke-width: 1.4; }
+.retic-chart .baseline { stroke: #d9d1c4; stroke-width: 1.6; }
 .retic-chart text { font-family: "DM Sans", sans-serif; }
-.retic-chart .axis { font-size: 16px; font-weight: 500; fill: #a19d95; }
-.retic-chart .value { font-size: 17px; font-weight: 700; fill: #5d7f99; }
-.retic-chart .week-label { font-size: 18px; font-weight: 500; fill: var(--muted); }
+.retic-chart .axis { font-size: 17px; font-weight: 600; fill: #a19d95; }
+.retic-chart .day-col { cursor: pointer; outline: none; }
+.retic-chart .col-hit { fill: transparent; transition: fill .15s; }
+.retic-chart .day-col.is-today .col-hit { fill: #f5efe5; }
+.retic-chart .day-col:hover .col-hit, .retic-chart .day-col:focus-visible .col-hit { fill: rgba(47, 127, 184, .10); }
+.retic-chart .day-col:active .col-hit { fill: rgba(47, 127, 184, .18); }
+.retic-chart .bar-minutes { font-size: 18px; font-weight: 700; fill: var(--ink); }
+.retic-chart .rain-pill { fill: #d8e6f1; }
+.retic-chart .rain-pill.forecast { fill: #dfe9f1; stroke: #9fb9cf; stroke-dasharray: 4 3; stroke-width: 1.5; }
+.retic-chart .rain-pill-text { font-size: 14.5px; font-weight: 700; fill: #466c8a; }
+.retic-chart .dow-label { font-size: 18px; font-weight: 600; fill: var(--muted); }
 .retic-chart .today-pill { fill: var(--ink); }
 .retic-chart .today-label { font-size: 17px; font-weight: 700; fill: var(--paper); }
 .retic-chart .mark { fill: none; stroke: #2f7fb8; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -1125,9 +1128,38 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .retic-chart .mark.solid { fill: #2f7fb8; stroke: none; }
 .retic-chart .mark.muted { stroke: var(--muted); }
 .retic-chart .mark.dashed { stroke-dasharray: 3 2.6; }
-.retic-legend { margin-top: 8px; display: flex; gap: 28px; color: var(--muted); font-size: 1.15rem; font-weight: 500; }
-.retic-legend span { display: flex; align-items: center; gap: 7px; }
-.retic-legend svg { width: 24px; height: 24px; }
+.retic-legend { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 26px; color: var(--muted); font-size: 1.15rem; font-weight: 600; }
+.retic-legend span { display: inline-flex; align-items: center; gap: 8px; }
+.retic-swatch { width: 15px; height: 15px; border-radius: 4px; display: inline-block; flex: 0 0 auto; }
+
+/* Day detail timeline sheet, opened by tapping any day on the watering graph. */
+.retic-day-card { width: min(92vw, 760px); text-align: left; }
+.retic-day-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 18px; }
+.retic-day-head h2 { margin: 0; font: 700 2.1rem/1.1 "Fraunces", serif; letter-spacing: -.02em; }
+.retic-day-summary { margin: 6px 0 0; color: #1f6fa6; font-size: 1.25rem; font-weight: 700; }
+.retic-day-nav { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
+.retic-day-step { width: 58px; height: 58px; padding: 0; display: grid; place-items: center; border: 1px solid #e2dbd0; border-radius: 50%; color: var(--ink); background: var(--paper); cursor: pointer; transition: transform .1s, opacity .15s; }
+.retic-day-step svg { width: 26px; height: 26px; }
+.retic-day-step:active:not(:disabled) { transform: scale(.94); background: #f0eae0; }
+.retic-day-step:disabled { opacity: .35; cursor: default; }
+.retic-day-timeline { margin: 20px 0 16px; padding: 16px 18px; border-radius: 18px; background: #f7f3ec; }
+.retic-day-track { display: flex; height: 28px; border-radius: 10px; overflow: hidden; gap: 3px; }
+.retic-day-seg { height: 100%; border-radius: 5px; }
+.retic-day-times { margin-top: 10px; display: flex; justify-content: space-between; gap: 12px; color: var(--muted); font-size: 1.05rem; font-weight: 700; }
+.retic-day-runs { margin: 18px 0 0; display: flex; flex-direction: column; gap: 10px; max-height: 52vh; overflow-y: auto; }
+.retic-day-timeline + .retic-day-runs { margin-top: 0; }
+.retic-day-row { display: grid; grid-template-columns: 16px 1fr auto; align-items: center; gap: 14px; padding: 14px 18px; border: 1px solid #ebe4d8; border-radius: 16px; background: #fffefb; }
+.retic-day-dot { width: 14px; height: 14px; border-radius: 50%; }
+.retic-day-row-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.retic-day-row-text strong { font-size: 1.3rem; font-weight: 700; color: var(--ink); }
+.retic-day-row-text span { font-size: 1.1rem; font-weight: 600; color: var(--muted); }
+.retic-day-tag { color: var(--muted); font-weight: 600; }
+.retic-day-live { color: #1f6fa6; font-weight: 700; }
+.retic-day-dur { text-align: right; white-space: nowrap; }
+.retic-day-dur strong { display: block; font-size: 1.35rem; font-weight: 800; color: var(--ink); }
+.retic-day-dur small { display: block; font-size: 1rem; font-weight: 600; color: var(--muted); }
+.retic-day-empty { margin: 22px 0 6px; color: var(--muted); font-size: 1.25rem; font-weight: 500; line-height: 1.45; }
+.retic-day-done { margin-top: 20px; width: 100%; min-height: 68px; font-size: 1.25rem; }
 
 .retic-zones { display: flex; flex-direction: column; gap: 14px; }
 .retic-zone { min-height: 132px; padding: 14px 14px 14px 22px; display: flex; align-items: center; gap: 20px; border: 1px solid #e2dbd0; border-radius: 24px; background: var(--paper); transition: background .3s, border-color .3s; }

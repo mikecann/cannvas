@@ -83,5 +83,25 @@ flow("F", "Changing the retic schedule, with stray touches", async ({ page, step
     await expect(info).toBeHidden();
   });
 
+  await page.getByRole("button", { name: /^Today · Tue 1 Dec/ }).click();
+  const daySheet = page.getByRole("dialog", { name: "Today · Tue 1 Dec" });
+  await step("F-09-day-timeline", "Day watering timeline", "Tapping a day bar opens its section-by-section timeline with times, minutes and depth.", async () => {
+    await expect(daySheet).toBeVisible();
+    await expect(daySheet).toContainText("50 min total");
+    await expect(daySheet).toContainText("Back grass right");
+    await expect(daySheet).toContainText("6:00 am – 6:08 am");
+    await expect(daySheet).toContainText("Manual");
+  });
+
+  await daySheet.getByRole("button", { name: "Previous day" }).click();
+  const prevSheet = page.getByRole("dialog", { name: "Mon 30 Nov" });
+  await step("F-10-prev-day", "Stepping to the previous day", "The arrows step between days without leaving the sheet.", async () => {
+    await expect(prevSheet).toContainText("32 min total");
+    await expect(prevSheet).toContainText("Front grass");
+  });
+
+  await prevSheet.getByRole("button", { name: "Done" }).click();
+  await expect(prevSheet).toBeHidden();
+
   await app.expectNoSurprises();
 });

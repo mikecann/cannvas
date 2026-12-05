@@ -441,7 +441,16 @@ SOLAR_HISTORY_TIMEOUT = 6
 
 
 def entity_history(config: dict[str, str], entity_ids: list[str], start: datetime, end: datetime, timeout: float = SOLAR_HISTORY_TIMEOUT) -> dict[str, Points]:
-    """Each entity's change points between start and end, keyed by entity id."""
+    """Each entity's numeric change points between start and end, keyed by entity id."""
+    raw = entity_state_history(config, entity_ids, start, end, timeout=timeout)
+    return {
+        entity_id: [(seconds, number(state)) for seconds, state in rows]
+        for entity_id, rows in raw.items()
+    }
+
+
+def entity_state_history(config: dict[str, str], entity_ids: list[str], start: datetime, end: datetime, timeout: float = SOLAR_HISTORY_TIMEOUT) -> dict[str, list[tuple[float, str | None]]]:
+    """Each entity's state changes between start and end, with unknown/unavailable as None."""
     query = urlencode({
         "filter_entity_id": ",".join(entity_ids),
         "end_time": end.isoformat(),
@@ -449,13 +458,14 @@ def entity_history(config: dict[str, str], entity_ids: list[str], start: datetim
         "no_attributes": "",
     })
     result = home_assistant_request(config, f"/api/history/period/{start.isoformat()}?{query}", timeout=timeout)
-    points: dict[str, Points] = {}
+    points: dict[str, list[tuple[float, str | None]]] = {}
     for rows in result or []:
         if not rows or rows[0].get("entity_id") not in entity_ids:
             continue
         series = points.setdefault(rows[0]["entity_id"], [])
         for row in rows:
-            value = number(row.get("state", row.get("s")))
+            raw_state = row.get("state", row.get("s"))
+            value = None if raw_state in {None, "unknown", "unavailable"} else str(raw_state)
             stamp = row.get("last_changed") or row.get("lc") or row.get("last_updated") or row.get("lu")
             if stamp is None:
                 continue
@@ -890,6 +900,150 @@ def retic_rain(config: dict[str, str]) -> dict[str, Any]:
     }
     with _RETIC_RAIN_LOCK:
         _RETIC_RAIN_CACHE.update(key=key, body=body, fetched_at=time.monotonic())
+    return body
+
+
+# Valve open/close runs for the last 7 days (6 days ago through today) so the
+# Retic graph can show each zone's minutes and tap-through timeline.
+RETIC_RUNS_DAYS = 7
+RETIC_RUNS_TTL = 60
+RETIC_RUNS_OPEN_TTL = 15
+# Tuya-local briefly flips closed->open or open->closed on commands while a
+# stale poll catches up. Merge short closed gaps and ignore sub-20s echoes.
+RETIC_VALVE_MERGE_GAP_S = 15.0
+RETIC_VALVE_MIN_DURATION_S = 20.0
+RETIC_SCHEDULE_OVERLAP_PAD_S = 5.0
+_RETIC_RUNS_LOCK = Lock()
+_RETIC_RUNS_CACHE: dict[str, Any] = {"key": None, "body": None, "fetched_at": 0.0, "has_open": False}
+
+
+def invalidate_retic_runs_cache() -> None:
+    with _RETIC_RUNS_LOCK:
+        _RETIC_RUNS_CACHE["fetched_at"] = 0.0
+
+
+def extract_active_intervals(
+    points: list[tuple[float, str | None]],
+    active_states: set[str],
+    window_start: float,
+    window_end: float,
+    merge_gap_s: float,
+    min_duration_s: float,
+    keep_open: bool = False,
+) -> list[tuple[float, float, bool]]:
+    """Turn state changes into debounced (start, end, is_open) intervals in seconds."""
+    raw: list[list[Any]] = []
+    open_at: float | None = None
+    for stamp, state in points:
+        clamped = max(window_start, min(stamp, window_end))
+        if state in active_states:
+            if open_at is None:
+                open_at = clamped
+        elif open_at is not None:
+            raw.append([open_at, clamped, False])
+            open_at = None
+    if open_at is not None:
+        raw.append([open_at, window_end, True])
+
+    merged: list[list[Any]] = []
+    for begin, finish, is_open in raw:
+        if merged and begin - merged[-1][1] <= merge_gap_s:
+            merged[-1][1] = finish
+            merged[-1][2] = is_open
+        else:
+            merged.append([begin, finish, is_open])
+
+    return [
+        (begin, finish, is_open)
+        for begin, finish, is_open in merged
+        if (keep_open and is_open and finish >= begin) or (finish - begin) >= min_duration_s
+    ]
+
+
+def retic_zone_rates(state: dict[str, Any] | None) -> dict[str, float]:
+    """Each zone's sprinkler application rate in mm/min from sensor.retic_dryness."""
+    if not isinstance(state, dict):
+        return {}
+    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+    setup = attributes.get("setup") if isinstance(attributes.get("setup"), dict) else {}
+    rates: dict[str, float] = {}
+    for _, entity_id, _ in RETIC_ZONES:
+        zone_setup = setup.get(entity_id) if isinstance(setup.get(entity_id), dict) else {}
+        rate = number(zone_setup.get("rate"))
+        if rate is not None and rate > 0:
+            rates[entity_id] = rate
+    return rates
+
+
+def retic_runs(config: dict[str, str], now: datetime | None = None) -> dict[str, Any]:
+    """Per-zone watering runs over the last 7 local days from Home Assistant's recorder."""
+    current = (now or datetime.now(timezone.utc)).astimezone(SOLAR_ZONE)
+    today = current.date()
+    cache_key = (config["url"], today.isoformat())
+    with _RETIC_RUNS_LOCK:
+        cached = _RETIC_RUNS_CACHE["body"]
+        ttl = RETIC_RUNS_OPEN_TTL if _RETIC_RUNS_CACHE["has_open"] else RETIC_RUNS_TTL
+        if cached is not None and _RETIC_RUNS_CACHE["key"] == cache_key and time.monotonic() - _RETIC_RUNS_CACHE["fetched_at"] < ttl:
+            return cached
+
+    start = datetime.combine(today - timedelta(days=RETIC_RUNS_DAYS - 1), datetime.min.time(), SOLAR_ZONE)
+    valve_ids = [entity_id for _, entity_id, _ in RETIC_ZONES]
+    history = entity_state_history(config, [*valve_ids, RETIC_SCHEDULE_SCRIPT], start, current, timeout=SOLAR_HISTORY_TIMEOUT)
+    try:
+        dryness = home_assistant_request(config, f"/api/states/{RETIC_DRYNESS}", timeout=SOLAR_STATES_TIMEOUT)
+    except Exception:
+        dryness = None
+    rates = retic_zone_rates(dryness if isinstance(dryness, dict) else None)
+
+    start_s = start.timestamp()
+    end_s = current.timestamp()
+    scheduled_windows = extract_active_intervals(
+        history.get(RETIC_SCHEDULE_SCRIPT, []),
+        {"on"},
+        start_s,
+        end_s,
+        merge_gap_s=5.0,
+        min_duration_s=10.0,
+        keep_open=True,
+    )
+
+    runs: list[dict[str, Any]] = []
+    for _, entity_id, _ in RETIC_ZONES:
+        rate = rates.get(entity_id)
+        intervals = extract_active_intervals(
+            history.get(entity_id, []),
+            {"open", "opening"},
+            start_s,
+            end_s,
+            merge_gap_s=RETIC_VALVE_MERGE_GAP_S,
+            min_duration_s=RETIC_VALVE_MIN_DURATION_S,
+            keep_open=True,
+        )
+        for begin, finish, is_open in intervals:
+            scheduled = any(
+                begin < sched_end + RETIC_SCHEDULE_OVERLAP_PAD_S and finish > sched_start - RETIC_SCHEDULE_OVERLAP_PAD_S
+                for sched_start, sched_end, _ in scheduled_windows
+            )
+            minutes = round((finish - begin) / 60, 1)
+            runs.append({
+                "entityId": entity_id,
+                "startAt": datetime.fromtimestamp(begin, SOLAR_ZONE).isoformat(timespec="seconds"),
+                "endAt": datetime.fromtimestamp(finish, SOLAR_ZONE).isoformat(timespec="seconds"),
+                "minutes": minutes,
+                "mm": round(minutes * rate, 1) if rate is not None else None,
+                "kind": "scheduled" if scheduled else "manual",
+                "open": is_open,
+            })
+
+    runs.sort(key=lambda run: (run["startAt"], run["entityId"]))
+    body = {"configured": True, "runs": runs}
+    with _RETIC_RUNS_LOCK:
+        _RETIC_RUNS_CACHE.update(
+            key=cache_key,
+            body=body,
+            fetched_at=time.monotonic(),
+            has_open=any(run["open"] for run in runs),
+        )
     return body
 
 
@@ -1582,6 +1736,16 @@ class CannvasHandler(SimpleHTTPRequestHandler):
         except Exception as error:  # The response deliberately avoids leaking network or token details.
             self.home_assistant_error(error)
 
+    def get_retic_runs(self, query: str) -> None:
+        config = load_config()
+        if not config:
+            self.send_json(200, {"configured": False})
+            return
+        try:
+            self.send_json(200, retic_runs(config))
+        except Exception as error:  # The response deliberately avoids leaking network or token details.
+            self.home_assistant_error(error)
+
     def post_retic_run(self) -> None:
         config = load_config()
         if not config:
@@ -1601,6 +1765,7 @@ class CannvasHandler(SimpleHTTPRequestHandler):
             # With nothing queued it starts straight away, replacing any
             # scheduled watering and cancelling a Stop's close retries.
             home_assistant_request(config, RETIC_QUEUE_EDIT, {"action": "add", "zone": entity_id, "minutes": minutes})
+            invalidate_retic_runs_cache()
             self.send_json(202, {"ok": True})
         except ValueError as error:
             self.send_json(400, {"error": str(error)})
@@ -1643,6 +1808,7 @@ class CannvasHandler(SimpleHTTPRequestHandler):
             # Closes every open zone, retrying in Home Assistant until they all
             # report closed: the WX8 ignores a close just after a zone opens.
             home_assistant_request(config, "/api/services/script/turn_on", {"entity_id": RETIC_CLOSE_ALL})
+            invalidate_retic_runs_cache()
             self.send_json(200, {"ok": True})
         except Exception as error:
             self.home_assistant_error(error)
@@ -2044,6 +2210,7 @@ class CannvasHandler(SimpleHTTPRequestHandler):
         "/api/solar": get_solar,
         "/api/retic": get_retic,
         "/api/retic/rain": get_retic_rain,
+        "/api/retic/runs": get_retic_runs,
         "/api/sun": get_sun,
         "/api/car": get_car,
         "/api/lights": get_lights,
