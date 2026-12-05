@@ -91,12 +91,19 @@ flow("F", "Changing the retic schedule, with stray touches", async ({ page, step
     await expect(daySheet.locator(".retic-day-track .retic-day-seg")).toHaveCount(5);
     await expect(daySheet.locator(".retic-day-times")).toContainText("40 min scheduled");
     await expect(daySheet.locator(".retic-day-times")).toContainText("6:40 am");
-    await expect(daySheet).toContainText("Back grass right");
-    await expect(daySheet).toContainText("6:00 am – 6:08 am");
-    await expect(daySheet).toContainText("4.8 mm");
-    await expect(daySheet).toContainText("7.2 mm");
-    await expect(daySheet).toContainText("Manual");
-    await expect(daySheet).toContainText("6.0 mm");
+    const rows = daySheet.locator(".retic-day-row");
+    await expect(rows).toHaveCount(6);
+    await expect(rows.nth(0)).toContainText("Back grass right");
+    await expect(rows.nth(0)).toContainText("6:00 am – 6:08 am");
+    await expect(rows.nth(0)).toContainText("8 min");
+    await expect(rows.nth(0)).toContainText("4.8 mm");
+    await expect(rows.nth(2)).toContainText("Back flower beds");
+    await expect(rows.nth(2)).toContainText("12 min");
+    await expect(rows.nth(2)).toContainText("7.2 mm");
+    await expect(rows.nth(5)).toContainText("Front garden beds");
+    await expect(rows.nth(5)).toContainText("Manual");
+    await expect(rows.nth(5)).toContainText("10 min");
+    await expect(rows.nth(5)).toContainText("6.0 mm");
   });
 
   // Tabbing stays inside the sheet so watering controls behind it cannot be triggered.
@@ -108,8 +115,11 @@ flow("F", "Changing the retic schedule, with stray touches", async ({ page, step
   await step("F-10-prev-day", "Stepping to the previous day", "The arrows step between days without leaving the sheet.", async () => {
     await expect(prevSheet).toContainText("32 min total · ~4.5 mm");
     await expect(prevSheet.locator(".retic-day-track .retic-day-seg")).toHaveCount(4);
-    await expect(prevSheet).toContainText("Front grass");
-    await expect(prevSheet).toContainText("5.6 mm");
+    const prevRows = prevSheet.locator(".retic-day-row");
+    await expect(prevRows).toHaveCount(4);
+    await expect(prevRows.nth(3)).toContainText("Front grass");
+    await expect(prevRows.nth(3)).toContainText("8 min");
+    await expect(prevRows.nth(3)).toContainText("5.6 mm");
   });
 
   await prevSheet.getByRole("button", { name: "Done" }).click();

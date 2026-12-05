@@ -303,7 +303,7 @@ class CannvasServerTest(unittest.TestCase):
         FakeUpstream.vacuum_has_rooms = False
         FakeUpstream.history_fails = False
         FakeUpstream.history_response = []
-        self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=0.0, started_at=0.0, version=0, has_open=False)
+        self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=None, started_at=None, version=0, has_open=False)
         self.module._VIDEO_DOWN_UNTIL = 0.0
         self.module.VIDEO_URL = self.upstream_url
         self.module.VOICE_URL = self.voice_url
@@ -858,7 +858,7 @@ class CannvasServerTest(unittest.TestCase):
             },
         ])
         # Second HTTP call serves from cache without hitting HA history again.
-        self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=0.0, started_at=0.0, version=0, has_open=False)
+        self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=None, started_at=None, version=0, has_open=False)
         FakeUpstream.requests.clear()
         response, body = self.request("GET", "/api/retic/runs")
         self.assertEqual(response.status, 200)
@@ -915,7 +915,7 @@ class CannvasServerTest(unittest.TestCase):
         )
 
         # An in-flight GET that started before Stop must not overwrite a newer closed cache entry.
-        self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=0.0, started_at=0.0, version=0, has_open=False)
+        self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=None, started_at=None, version=0, has_open=False)
         entered = threading.Event()
         release = threading.Event()
         original_history = self.module.entity_state_history
@@ -952,6 +952,71 @@ class CannvasServerTest(unittest.TestCase):
             self.assertEqual(after["runs"][0]["open"], False)
         finally:
             self.module.entity_state_history = original_history
+
+    def test_retic_runs_splits_same_zone_takeover_long_outage_and_early_boot_invalidation(self) -> None:
+        self.connect_home_assistant()
+        today = datetime.now(self.module.SOLAR_ZONE).date().isoformat()
+        fixed_now = datetime.fromisoformat(f"{today}T12:00:00+08:00")
+        config = {"url": self.upstream_url, "token": "t" * 40}
+
+        # Case 1 (#11): same-zone manual takeover at 06:04 keeps valve open until 06:14 -> 4m scheduled + 10m manual.
+        # Case 2 (#10): 06:00 open -> 06:15 unavailable -> 06:26 open -> 06:30 closed must NOT bridge into 30m.
+        # Case 3 (#10): 07:00 open -> 07:12 unavailable -> 07:15 open -> 07:28 closed exceeds 16m ceiling -> 12m + 13m.
+        FakeUpstream.history_response = [
+            [
+                {"entity_id": "script.retic_run_schedule", "state": "off", "last_changed": f"{today}T00:00:00+08:00"},
+                {"state": "on", "last_changed": f"{today}T06:00:00+08:00"},
+                {"state": "off", "last_changed": f"{today}T06:04:00+08:00"},
+            ],
+            [
+                {"entity_id": "valve.retic_front_grass", "state": "closed", "last_changed": f"{today}T00:00:00+08:00"},
+                {"state": "open", "last_changed": f"{today}T06:00:00+08:00"},
+                {"state": "closed", "last_changed": f"{today}T06:14:00+08:00"},
+            ],
+            [
+                {"entity_id": "valve.retic_back_grass_right", "state": "closed", "last_changed": f"{today}T00:00:00+08:00"},
+                {"state": "open", "last_changed": f"{today}T06:00:00+08:00"},
+                {"state": "unavailable", "last_changed": f"{today}T06:15:00+08:00"},
+                {"state": "open", "last_changed": f"{today}T06:26:00+08:00"},
+                {"state": "closed", "last_changed": f"{today}T06:30:00+08:00"},
+            ],
+            [
+                {"entity_id": "valve.retic_back_grass_left", "state": "closed", "last_changed": f"{today}T00:00:00+08:00"},
+                {"state": "open", "last_changed": f"{today}T07:00:00+08:00"},
+                {"state": "unavailable", "last_changed": f"{today}T07:12:00+08:00"},
+                {"state": "open", "last_changed": f"{today}T07:15:00+08:00"},
+                {"state": "closed", "last_changed": f"{today}T07:28:00+08:00"},
+            ],
+        ]
+        result = self.module.retic_runs(config, now=fixed_now)
+        self.assertEqual(
+            [(r["entityId"], r["minutes"], r["kind"]) for r in result["runs"]],
+            [
+                ("valve.retic_back_grass_right", 4.0, "scheduled"),
+                ("valve.retic_front_grass", 4.0, "scheduled"),
+                ("valve.retic_back_grass_right", 11.0, "manual"),
+                ("valve.retic_front_grass", 10.0, "manual"),
+                ("valve.retic_back_grass_right", 4.0, "manual"),
+                ("valve.retic_back_grass_left", 12.0, "manual"),
+                ("valve.retic_back_grass_left", 13.0, "manual"),
+            ],
+        )
+
+        # Case 4 (#16): invalidation during the first 60 s after boot must force a fresh fetch.
+        original_monotonic = self.module.time.monotonic
+        clock = [20.0]
+        self.module.time.monotonic = lambda: clock[0]
+        try:
+            self.module._RETIC_RUNS_CACHE.update(key=None, body=None, fetched_at=None, started_at=None, version=0, has_open=False)
+            FakeUpstream.requests.clear()
+            self.module.retic_runs(config, now=fixed_now)
+            self.assertEqual(len([p for p, _ in FakeUpstream.requests if p.startswith("/api/history/")]), 1)
+            clock[0] = 30.0
+            self.module.invalidate_retic_runs_cache()
+            self.module.retic_runs(config, now=fixed_now)
+            self.assertEqual(len([p for p, _ in FakeUpstream.requests if p.startswith("/api/history/")]), 2)
+        finally:
+            self.module.time.monotonic = original_monotonic
 
     def override_states(self, *states: dict[str, object]) -> None:
         FakeUpstream.state_overrides = {str(state["entity_id"]): state for state in states}

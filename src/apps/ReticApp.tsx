@@ -59,6 +59,9 @@ export function ReticApp() {
   const [panel, setPanel] = useState<"info" | "edit" | null>(null);
   // The day tapped on the 7-day graph to view its section-by-section timeline.
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  // Zones observed closed since the last successful /api/retic/runs fetch, so a
+  // stale open history row never flips back to "Watering now" on a later run.
+  const [closedTracker, setClosedTracker] = useState<{ fetchedAt: number | null; closed: string[] }>({ fetchedAt: null, closed: [] });
   const timers = useRef<number[]>([]);
   const nextEdit = useRef(0);
   // Requests go one at a time, in the order they were tapped.
@@ -83,6 +86,14 @@ export function ReticApp() {
     if (prevAnyOpen.current !== null && prevAnyOpen.current !== anyOpen) void refreshRuns();
     prevAnyOpen.current = anyOpen;
   }, [retic, anyOpen, starting, stopping, switchPending, refreshRuns]);
+
+  const fetchedAt = runsState.fetchedAt;
+  const closedNow = (retic?.zones ?? []).filter(({ state: zoneState, open }) => zoneState != null && !open).map(({ entityId }) => entityId);
+  const trackerBase = closedTracker.fetchedAt === fetchedAt ? closedTracker.closed : [];
+  const nextClosed = [...new Set([...trackerBase, ...closedNow])];
+  if (closedTracker.fetchedAt !== fetchedAt || nextClosed.length !== closedTracker.closed.length) {
+    setClosedTracker({ fetchedAt, closed: nextClosed });
+  }
 
   /** Refreshes while Home Assistant moves the valve, and says so if nothing happens. */
   function watch(stillWaiting: () => boolean, giveUp: () => void, message: string) {
@@ -232,6 +243,7 @@ export function ReticApp() {
               days={chartDays}
               selectedDate={selectedDate}
               runsState={runsState}
+              closedSinceFetch={closedTracker.fetchedAt === runsState.fetchedAt ? closedTracker.closed : []}
               onSelectDate={setSelectedDate}
               onClose={() => setSelectedDate(null)}
             />
@@ -294,7 +306,9 @@ function MasterSwitch({ enabled, pending, onChange }: { enabled: boolean | null;
 }
 
 // The 7-day watering chart + 3-day forecast, scaled to the 932 px answer card.
-const CHART = { width: 932, plot: 846, top: 56, height: 196, bar: 44 };
+// top = 84 leaves clear headroom above a max-height bar for minutes, a schedule mark, and a rain pill.
+const CHART = { width: 932, plot: 846, top: 84, height: 176, bar: 44 };
+const MAX_LIVE_RUN_AGE_MS = 20 * 60_000;
 
 const LEGEND_ITEMS: [string, string][] = [
   ["#1d6fa5", "Back grass"],
@@ -303,15 +317,36 @@ const LEGEND_ITEMS: [string, string][] = [
   ["#b9cddd", "Rain"],
 ];
 
+function hasMissingScheduleMark(day: ReticChartDay): boolean {
+  if (day.runs.some((run) => run.kind === "scheduled")) return false;
+  return day.mark === "watered" || day.mark === "stopped" || day.mark === "running" || day.mark === "skipped";
+}
+
+function describeScheduleSummary(day: ReticChartDay, runsState: ReticRunsState): string {
+  const at = day.historyEntry ? formatRunTime(day.historyEntry.at) : "";
+  const dur = day.historyEntry?.minutes != null ? formatRunMinutes(day.historyEntry.minutes) : null;
+  const summary = day.mark === "stopped"
+    ? `Scheduled watering${at ? ` started at ${at} and` : ""} stopped early${dur ? ` after ${dur}` : ""}`
+    : `Scheduled watering ran${at ? ` at ${at}` : ""}${dur ? ` for ${dur}` : ""}`;
+  const suffix = runsState.kind === "loading"
+    ? ". Loading per-section details…"
+    : runsState.kind === "error"
+      ? ". Couldn't load per-section valve history."
+      : ". Per-section valve history isn't available.";
+  return `${summary}${suffix}`;
+}
+
 function describeDayButton(day: ReticChartDay): string {
   const parts = [day.fullLabel];
   if (day.totalMinutes > 0) parts.push(`${formatRunMinutes(day.totalMinutes)} watered`);
-  else if (day.mark === "watered") parts.push(day.historyEntry?.minutes != null ? `${formatRunMinutes(day.historyEntry.minutes)} watered` : "watered");
-  else if (day.mark === "stopped") parts.push(day.historyEntry?.minutes != null ? `${formatRunMinutes(day.historyEntry.minutes)} stopped early` : "watering stopped early");
-  else if (day.mark === "running") parts.push("watering now");
-  else if (day.mark === "next") parts.push("next scheduled watering");
-  else if (day.mark === "next-skip") parts.push("scheduled watering expected to skip");
-  if (day.mark === "skipped") parts.push("schedule skipped");
+  if (day.totalMinutes === 0 || hasMissingScheduleMark(day)) {
+    if (day.mark === "watered") parts.push(day.historyEntry?.minutes != null ? `${formatRunMinutes(day.historyEntry.minutes)} scheduled` : "scheduled watering");
+    else if (day.mark === "stopped") parts.push(day.historyEntry?.minutes != null ? `${formatRunMinutes(day.historyEntry.minutes)} schedule stopped early` : "schedule stopped early");
+    else if (day.mark === "running") parts.push("watering now");
+    else if (day.mark === "next") parts.push("next scheduled watering");
+    else if (day.mark === "next-skip") parts.push("scheduled watering expected to skip");
+    else if (day.mark === "skipped") parts.push("schedule skipped");
+  }
   if (day.rainMm != null && day.rainMm >= 0.1) parts.push(`${day.rainMm.toFixed(1)} mm rain${day.isForecast ? " forecast" : ""}`);
   return parts.join(", ");
 }
@@ -357,13 +392,14 @@ function WateringChart({ days, onSelectDay }: { days: ReticChartDay[]; onSelectD
             };
           });
           const hasBar = day.totalMinutes > 0 && segments.length > 0;
-          // Show any schedule mark when no valve bar exists, and keep a skipped mark visible above manual runs.
+          // Show any schedule mark when no valve bar exists, and keep unrepresented schedule marks
+          // (skipped, or watered/stopped whose valve history is missing) visible above manual bars.
           const showEmptyMark = !hasBar && day.mark != null;
-          const showSkippedOnBar = hasBar && day.mark === "skipped";
+          const showScheduleMarkOnBar = hasBar && hasMissingScheduleMark(day) && day.mark != null;
           const hasRain = day.rainMm != null && day.rainMm >= 0.1;
-          const skippedY = Math.max(16, yCursor - 44);
+          const markOnBarY = yCursor - 40;
           const rainY = hasBar
-            ? Math.max(4, showSkippedOnBar ? skippedY - 40 : yCursor - 56)
+            ? (showScheduleMarkOnBar ? yCursor - 79 : yCursor - 56)
             : showEmptyMark
               ? base - 76
               : base - 38;
@@ -400,7 +436,7 @@ function WateringChart({ days, onSelectDay }: { days: ReticChartDay[]; onSelectD
                   {formatBarMinutes(day.totalMinutes)}
                 </text>
               )}
-              {showSkippedOnBar && <MarkIcon kind="skipped" x={cx} y={skippedY} size={24} />}
+              {showScheduleMarkOnBar && day.mark && <MarkIcon kind={day.mark} x={cx} y={markOnBarY} size={22} />}
               {showEmptyMark && day.mark && <MarkIcon kind={day.mark} x={cx} y={base - 25} />}
               {hasRain && day.rainMm != null && (
                 <g>
@@ -431,13 +467,17 @@ function WateringChart({ days, onSelectDay }: { days: ReticChartDay[]; onSelectD
 
 function summarizeDayHeader(day: ReticChartDay, startTime: string | null): string {
   const parts: string[] = [];
+  const missingSchedule = hasMissingScheduleMark(day) && day.mark !== "skipped";
   if (day.totalMinutes > 0) {
-    parts.push(`${formatRunMinutes(day.totalMinutes)} total`);
+    parts.push(`${formatRunMinutes(day.totalMinutes)} ${missingSchedule ? "manual" : "total"}`);
     if (day.avgMm != null && day.avgMm > 0) parts.push(`~${day.avgMm.toFixed(1)} mm`);
-  } else if (day.mark === "watered" || day.mark === "running") {
-    parts.push(day.historyEntry?.minutes != null ? `${formatRunMinutes(day.historyEntry.minutes)} scheduled` : day.mark === "running" ? "Watering now" : "Watered");
-  } else if (day.mark === "stopped") {
-    parts.push(day.historyEntry?.minutes != null ? `${formatRunMinutes(day.historyEntry.minutes)} · stopped early` : "Stopped early");
+  }
+  if (day.totalMinutes === 0 || missingSchedule) {
+    if (day.mark === "watered" || day.mark === "running") {
+      parts.push(day.historyEntry?.minutes != null ? `${formatRunMinutes(day.historyEntry.minutes)} scheduled` : day.mark === "running" ? "Watering now" : "Watered");
+    } else if (day.mark === "stopped") {
+      parts.push(day.historyEntry?.minutes != null ? `${formatRunMinutes(day.historyEntry.minutes)} · stopped early` : "Stopped early");
+    }
   }
   if (day.rainMm != null && day.rainMm >= 0.1) parts.push(`${day.rainMm.toFixed(1)} mm rain${day.isForecast ? " forecast" : ""}`);
   if (parts.length > 0) return parts.join(" · ");
@@ -466,17 +506,7 @@ function describeEmptyDay(day: ReticChartDay, retic: ReticStatus, runsState: Ret
   }
   if (day.historyEntry?.result === "skipped") return describeSkipNote(day.historyEntry.reason);
   if (day.mark === "watered" || day.mark === "stopped" || day.mark === "running") {
-    const at = day.historyEntry ? formatRunTime(day.historyEntry.at) : "";
-    const dur = day.historyEntry?.minutes != null ? formatRunMinutes(day.historyEntry.minutes) : null;
-    const summary = day.mark === "stopped"
-      ? `Scheduled watering${at ? ` started at ${at} and` : ""} stopped early${dur ? ` after ${dur}` : ""}`
-      : `Scheduled watering ran${at ? ` at ${at}` : ""}${dur ? ` for ${dur}` : ""}`;
-    const suffix = runsState.kind === "loading"
-      ? ". Loading per-section details…"
-      : runsState.kind === "error"
-        ? ". Couldn't load per-section valve history."
-        : ". Per-section valve history isn't available.";
-    return `${summary}${suffix}`;
+    return describeScheduleSummary(day, runsState);
   }
   if (runsState.kind === "loading") return "Loading watering history…";
   if (runsState.kind === "error") return "Couldn't load watering history";
@@ -486,16 +516,22 @@ function describeEmptyDay(day: ReticChartDay, retic: ReticStatus, runsState: Ret
 
 const FOCUSABLE_SELECTOR = 'button:not(:disabled), [href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])';
 
-function DayRunsDialog({ retic, days, selectedDate, runsState, onSelectDate, onClose }: {
+function DayRunsDialog({ retic, days, selectedDate, runsState, closedSinceFetch, onSelectDate, onClose }: {
   retic: ReticStatus;
   days: ReticChartDay[];
   selectedDate: string;
   runsState: ReticRunsState;
+  closedSinceFetch: string[];
   onSelectDate: (date: string) => void;
   onClose: () => void;
 }) {
   const index = days.findIndex((day) => day.date === selectedDate);
   const dialogRef = useRef<HTMLElement>(null);
+  const onCloseRef = useRef(onClose);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
 
   useEffect(() => {
     const previousFocus = document.activeElement instanceof HTMLElement || document.activeElement instanceof SVGElement
@@ -505,7 +541,7 @@ function DayRunsDialog({ retic, days, selectedDate, runsState, onSelectDate, onC
 
     function handleKeyDown(event: KeyboardEvent) {
       if (event.key === "Escape") {
-        onClose();
+        onCloseRef.current();
         return;
       }
       if (event.key !== "Tab" || !dialogRef.current) return;
@@ -533,13 +569,19 @@ function DayRunsDialog({ retic, days, selectedDate, runsState, onSelectDate, onC
       window.removeEventListener("keydown", handleKeyDown);
       previousFocus?.focus();
     };
-  }, [onClose]);
+  }, []);
 
   if (index < 0) return null;
   const day = days[index];
   const zoneNames = new Map((retic.zones ?? []).map(({ entityId, name }) => [entityId, name]));
   const liveOpenZones = new Set((retic.zones ?? []).filter(({ open }) => open).map(({ entityId }) => entityId));
-  const isRunLive = (entityId: string, open?: boolean) => open === true && liveOpenZones.has(entityId);
+  const closedSet = new Set(closedSinceFetch);
+  const nowMs = Date.now();
+  const isRunLive = (entityId: string, startAt: string, open?: boolean) => {
+    if (open !== true || !liveOpenZones.has(entityId) || closedSet.has(entityId)) return false;
+    const startMs = Date.parse(startAt);
+    return Number.isFinite(startMs) && nowMs - startMs <= MAX_LIVE_RUN_AGE_MS;
+  };
   const scheduledRuns = day.runs.filter((run) => run.kind === "scheduled");
   const scheduledMinutes = scheduledRuns.reduce((sum, run) => sum + run.minutes, 0);
   const timelineLabel = day.historyEntry?.result === "stopped"
@@ -548,6 +590,13 @@ function DayRunsDialog({ retic, days, selectedDate, runsState, onSelectDate, onC
       ? "auto run"
       : "scheduled";
   const lastScheduled = scheduledRuns[scheduledRuns.length - 1];
+  const missingScheduleNote = day.runs.length > 0 && scheduledRuns.length === 0
+    ? day.historyEntry?.result === "skipped"
+      ? describeSkipNote(day.historyEntry.reason)
+      : (day.mark === "watered" || day.mark === "stopped" || day.mark === "running")
+        ? describeScheduleSummary(day, runsState)
+        : null
+    : null;
 
   return (
     <div className="dialog-backdrop" role="presentation" onPointerDown={onClose}>
@@ -599,14 +648,12 @@ function DayRunsDialog({ retic, days, selectedDate, runsState, onSelectDate, onC
             <div className="retic-day-times">
               <span>{formatRunTime(scheduledRuns[0].startAt)}</span>
               <span>{formatRunMinutes(scheduledMinutes)} {timelineLabel}</span>
-              <span>{isRunLive(lastScheduled.entityId, lastScheduled.open) ? "now" : formatRunTime(lastScheduled.endAt)}</span>
+              <span>{isRunLive(lastScheduled.entityId, lastScheduled.startAt, lastScheduled.open) ? "now" : formatRunTime(lastScheduled.endAt)}</span>
             </div>
           </div>
         )}
 
-        {day.runs.length > 0 && day.historyEntry?.result === "skipped" && (
-          <p className="retic-day-note">{describeSkipNote(day.historyEntry.reason)}</p>
-        )}
+        {missingScheduleNote && <p className="retic-day-note">{missingScheduleNote}</p>}
 
         {day.runs.length > 0 && runsState.kind === "error" && (
           <p className="retic-day-note">Couldn&apos;t refresh watering history. Showing last loaded runs.</p>
@@ -615,7 +662,7 @@ function DayRunsDialog({ retic, days, selectedDate, runsState, onSelectDate, onC
         {day.runs.length > 0 ? (
           <div className="retic-day-runs">
             {day.runs.map((run) => {
-              const live = isRunLive(run.entityId, run.open);
+              const live = isRunLive(run.entityId, run.startAt, run.open);
               return (
                 <div key={`${run.entityId}-${run.startAt}`} className="retic-day-row">
                   <span className="retic-day-dot" style={{ background: getZoneColor(run.entityId) }} aria-hidden="true" />
