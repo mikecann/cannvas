@@ -10,16 +10,31 @@ export type StoredBoardRecord = {
   revision?: number;
 };
 
+export type SaveBoardsResult = {
+  saved: boolean;
+  /** Any existing IndexedDB records kept because their revision was newer. */
+  preservedNewer: Record<string, StoredBoardRecord>;
+};
+
 let openPromise: Promise<IDBDatabase | null> | null = null;
 
+export function resetBoardStoreCacheForTests(): void {
+  openPromise = null;
+}
+
 export function isBoardStoreAvailable(): boolean {
-  return typeof window !== "undefined" && typeof window.indexedDB !== "undefined" && window.indexedDB !== null;
+  try {
+    return typeof window !== "undefined" && typeof window.indexedDB !== "undefined" && window.indexedDB !== null;
+  } catch {
+    return false;
+  }
 }
 
 function openBoardDb(): Promise<IDBDatabase | null> {
   if (!isBoardStoreAvailable()) return Promise.resolve(null);
   if (openPromise) return openPromise;
-  openPromise = new Promise<IDBDatabase | null>((resolve) => {
+  let failed = false;
+  const promise = new Promise<IDBDatabase | null>((resolve) => {
     try {
       const request = window.indexedDB.open(DB_NAME, DB_VERSION);
       request.onupgradeneeded = () => {
@@ -37,19 +52,25 @@ function openBoardDb(): Promise<IDBDatabase | null> {
         resolve(db);
       };
       request.onerror = () => {
+        failed = true;
         openPromise = null;
         resolve(null);
       };
       request.onblocked = () => {
+        failed = true;
         openPromise = null;
         resolve(null);
       };
     } catch {
+      failed = true;
       openPromise = null;
       resolve(null);
     }
   });
-  return openPromise;
+  // A synchronous throw inside open() runs catch before this line; never cache
+  // a settled null promise or subsequent retries cannot reopen IndexedDB.
+  if (!failed) openPromise = promise;
+  return promise;
 }
 
 export async function loadAllBoardsFromStore(): Promise<Record<string, StoredBoardRecord> | null> {
@@ -80,22 +101,51 @@ export async function loadAllBoardsFromStore(): Promise<Record<string, StoredBoa
   });
 }
 
-export async function saveBoardsToStore(entries: ReadonlyArray<StoredBoardRecord>): Promise<boolean> {
+function normalizeRecord(row: unknown): StoredBoardRecord | null {
+  if (!row || typeof row !== "object") return null;
+  const candidate = row as Partial<StoredBoardRecord>;
+  if (typeof candidate.date !== "string" || !Array.isArray(candidate.strokes)) return null;
+  return {
+    date: candidate.date,
+    strokes: candidate.strokes,
+    ...(typeof candidate.revision === "number" ? { revision: candidate.revision } : {}),
+  };
+}
+
+export async function saveBoardsToStore(
+  entries: ReadonlyArray<StoredBoardRecord>,
+  options: { preserveNewer?: boolean } = {},
+): Promise<SaveBoardsResult> {
   const db = await openBoardDb();
-  if (!db) return false;
-  if (entries.length === 0) return true;
-  return new Promise<boolean>((resolve) => {
+  if (!db) return { saved: false, preservedNewer: {} };
+  if (entries.length === 0) return { saved: true, preservedNewer: {} };
+  return new Promise<SaveBoardsResult>((resolve) => {
+    const preservedNewer: Record<string, StoredBoardRecord> = {};
     try {
       const tx = db.transaction(STORE_NAME, "readwrite");
       const store = tx.objectStore(STORE_NAME);
       for (const entry of entries) {
-        store.put(entry satisfies StoredBoardRecord);
+        if (options.preserveNewer) {
+          const existingReq = store.get(entry.date);
+          existingReq.onsuccess = () => {
+            const existing = normalizeRecord(existingReq.result);
+            const existingRev = existing?.revision ?? 0;
+            const incomingRev = entry.revision ?? 0;
+            if (existing && existingRev > incomingRev) {
+              preservedNewer[entry.date] = existing;
+              return;
+            }
+            store.put(entry satisfies StoredBoardRecord);
+          };
+        } else {
+          store.put(entry satisfies StoredBoardRecord);
+        }
       }
-      tx.oncomplete = () => resolve(true);
-      tx.onerror = () => resolve(false);
-      tx.onabort = () => resolve(false);
+      tx.oncomplete = () => resolve({ saved: true, preservedNewer });
+      tx.onerror = () => resolve({ saved: false, preservedNewer: {} });
+      tx.onabort = () => resolve({ saved: false, preservedNewer: {} });
     } catch {
-      resolve(false);
+      resolve({ saved: false, preservedNewer: {} });
     }
   });
 }
