@@ -68,6 +68,7 @@ const DEVICE_TOKEN = import.meta.env.VITE_CANNVAS_DEVICE_TOKEN?.trim() ?? "";
 const BACKUP_DEBOUNCE_MS = 500;
 const PERSIST_DEBOUNCE_MS = 400;
 const MAX_PERSIST_WAIT_MS = 2_000;
+const MAX_IDB_READ_RETRIES = 3;
 const RECOVERY_PAGE_SIZE = 50;
 const CALENDAR_CACHE_KEY = "cannvas-calendar-cache-v1";
 const CALENDAR_REQUEST_TIMEOUT_MS = 30_000;
@@ -341,6 +342,7 @@ function useDevicePersistence(
       return inFlightPersist.current;
     }
 
+    let finished = false;
     const run = (async (): Promise<boolean> => {
       let allSaved = true;
       try {
@@ -398,11 +400,14 @@ function useDevicePersistence(
         }
         return allSaved;
       } finally {
+        finished = true;
         inFlightPersist.current = null;
       }
     })();
 
-    inFlightPersist.current = run;
+    // A metadata-only flush with no await completes synchronously before this
+    // line runs; never store an already-settled promise in inFlightPersist.
+    if (!finished) inFlightPersist.current = run;
     return run;
   }, []);
 
@@ -734,7 +739,7 @@ function LocalDataProvider({ children }: PropsWithChildren) {
     void loadAllBoardsFromStore().then((loaded) => {
       if (cancelled) return;
       if (loaded === null) {
-        if (!isBoardStoreAvailable()) {
+        if (!isBoardStoreAvailable() || idbRetryTick >= MAX_IDB_READ_RETRIES) {
           setState(initialEnvelope.state);
           return;
         }
@@ -798,28 +803,47 @@ async function loadServerBoardRevisions(client: ConvexReactClient) {
   return Object.fromEntries(rows.map(({ date, revision }) => [date, revision]));
 }
 
-// Rebuild a kiosk that has no local data. Remote data is only ever used here,
-// on first run. Once local data exists it is the authority.
+// Rebuild a kiosk that has no local metadata. Preserves any newer drawings
+// that survived in IndexedDB so losing localStorage cannot roll back offline
+// edits with an older Convex copy.
 async function recoverDeviceState(client: ConvexReactClient) {
   const deviceToken = DEVICE_TOKEN;
-  const backup = await client.query(api.deviceBackups.get, { deviceToken, deviceId: DEVICE_ID });
-  const deviceBoards = await collectPages((cursor) => client.query(api.deviceBoards.page, {
-    deviceToken,
-    deviceId: DEVICE_ID,
-    paginationOpts: { cursor, numItems: RECOVERY_PAGE_SIZE },
-  }));
+  const [backup, deviceBoards, survivingIdb] = await Promise.all([
+    client.query(api.deviceBackups.get, { deviceToken, deviceId: DEVICE_ID }),
+    collectPages((cursor) => client.query(api.deviceBoards.page, {
+      deviceToken,
+      deviceId: DEVICE_ID,
+      paginationOpts: { cursor, numItems: RECOVERY_PAGE_SIZE },
+    })),
+    loadAllBoardsFromStore(),
+  ]);
   const serverRevisions: Record<string, number> = {};
-  const boardsFromDevice = Object.fromEntries(deviceBoards.map(({ date, revision, strokes }) => {
+  const boardsFromDevice: Record<string, Stroke[]> = Object.fromEntries(deviceBoards.map(({ date, revision, strokes }) => {
     serverRevisions[date] = revision;
     return [date, strokes];
   }));
-  // Boards recovered from deviceBoards start at the server's revision. The
-  // device revision is then raised past every board revision so the first
-  // edit to any recovered board is uploaded straight away.
+  const localRecoveredRevisions: Record<string, number> = {};
+  if (survivingIdb) {
+    for (const [date, record] of Object.entries(survivingIdb)) {
+      const remoteRev = serverRevisions[date];
+      const localRev = isValidRevision(record.revision) ? record.revision : 0;
+      if (!isValidRevision(remoteRev) || localRev > remoteRev) {
+        boardsFromDevice[date] = record.strokes;
+        if (isValidRevision(record.revision)) {
+          localRecoveredRevisions[date] = record.revision;
+        }
+      }
+    }
+  }
+  // Boards recovered from deviceBoards start at the server's revision, while
+  // surviving IndexedDB boards keep their higher local revision so they upload.
   const withBoardRevisions = (state: DeviceState) => {
-    const recoveredRevisions = Object.fromEntries(
-      Object.entries(serverRevisions).filter(([, revision]) => isValidRevision(revision)),
-    );
+    const recoveredRevisions = {
+      ...Object.fromEntries(
+        Object.entries(serverRevisions).filter(([, revision]) => isValidRevision(revision)),
+      ),
+      ...localRecoveredRevisions,
+    };
     const reconciled = reconcileBoardRevisions(
       { ...state, boardRevisions: { ...state.boardRevisions, ...recoveredRevisions } },
       serverRevisions,
@@ -827,6 +851,8 @@ async function recoverDeviceState(client: ConvexReactClient) {
     return {
       backedUp: reconciled.backedUp,
       state: { ...state, revision: reconciled.revision, boardRevisions: reconciled.boardRevisions },
+      // If IndexedDB could not be read, do not write older Convex copies over it.
+      canWriteIdb: survivingIdb !== null,
     };
   };
 
@@ -866,15 +892,18 @@ async function recoverDeviceState(client: ConvexReactClient) {
 }
 
 // Recover only the boards missing from IndexedDB while keeping local chores,
-// completions, tablet schedules, and any surviving boards intact. Prunes any
-// unrecoverable offline-only dates so future restarts do not loop on recovery.
+// completions, tablet schedules, and any surviving boards intact. Checks older
+// inline/legacy backup tables when a missing date isn't in deviceBoards, then
+// prunes truly absent offline-only dates so future restarts do not loop.
 async function recoverMissingBoards(
   client: ConvexReactClient,
   baseState: DeviceState,
   survivingBoards: Record<string, StoredBoardRecord>,
+  expectedDates: ReadonlySet<string>,
 ) {
+  const deviceToken = DEVICE_TOKEN;
   const deviceBoards = await collectPages((cursor) => client.query(api.deviceBoards.page, {
-    deviceToken: DEVICE_TOKEN,
+    deviceToken,
     deviceId: DEVICE_ID,
     paginationOpts: { cursor, numItems: RECOVERY_PAGE_SIZE },
   }));
@@ -884,6 +913,25 @@ async function recoverMissingBoards(
   for (const { date, revision, strokes } of deviceBoards) {
     serverRevisions[date] = revision;
     if (!(date in mergedBoards)) mergedBoards[date] = strokes;
+  }
+  const hasMissing = () => [...expectedDates].some((date) => !(date in mergedBoards));
+  if (hasMissing()) {
+    const backup = await client.query(api.deviceBackups.get, { deviceToken, deviceId: DEVICE_ID });
+    const inlineBoards = (backup?.state as Partial<LocalState> | undefined)?.boards;
+    if (inlineBoards) {
+      for (const [date, strokes] of Object.entries(inlineBoards)) {
+        if (!(date in mergedBoards)) mergedBoards[date] = strokes;
+      }
+    }
+    if (hasMissing()) {
+      const legacyBoards = await collectPages((cursor) => client.query(api.boards.list, {
+        deviceToken,
+        paginationOpts: { cursor, numItems: RECOVERY_PAGE_SIZE },
+      }));
+      for (const { date, strokes } of legacyBoards) {
+        if (!(date in mergedBoards)) mergedBoards[date] = strokes;
+      }
+    }
   }
   // Drop revision entries for dates absent from both IndexedDB and Convex so
   // an offline-only lost row cannot trap future offline restarts in recovery.
@@ -902,14 +950,21 @@ async function recoverMissingBoards(
       revision: reconciled.revision,
       boardRevisions: reconciled.boardRevisions,
     },
+    canWriteIdb: true,
   };
 }
+
+type PendingBoardRecovery = {
+  baseState: DeviceState;
+  survivingBoards: Record<string, StoredBoardRecord>;
+  expectedDates: ReadonlySet<string>;
+};
 
 function useDeviceBackup(
   state: DeviceState | null,
   setState: Dispatch<SetStateAction<DeviceState | null>>,
   hydratingFromIdb: boolean,
-  pendingBoardRecovery: { baseState: DeviceState; survivingBoards: Record<string, StoredBoardRecord> } | null,
+  pendingBoardRecovery: PendingBoardRecovery | null,
   clearPendingBoardRecovery: () => void,
   persistence: PersistenceHandle,
 ) {
@@ -950,7 +1005,12 @@ function useDeviceBackup(
     if (state || hydratingFromIdb) return;
     let cancelled = false;
     const recover = pendingBoardRecovery
-      ? recoverMissingBoards(client, pendingBoardRecovery.baseState, pendingBoardRecovery.survivingBoards)
+      ? recoverMissingBoards(
+          client,
+          pendingBoardRecovery.baseState,
+          pendingBoardRecovery.survivingBoards,
+          pendingBoardRecovery.expectedDates,
+        )
       : recoverDeviceState(client);
     void recover.then(async (recovered) => {
       if (cancelled) return;
@@ -961,7 +1021,7 @@ function useDeviceBackup(
         strokes: boundBoardStrokes(strokes),
         revision: boardRevision(recovered.state, date),
       }));
-      const savedInIdb = await saveBoardsToStore(records);
+      const savedInIdb = recovered.canWriteIdb ? await saveBoardsToStore(records) : false;
       if (cancelled) return;
       if (savedInIdb) {
         persistence.markBoardsStoredInIdb(recovered.state.boards, recovered.state.boardRevisions);
@@ -1284,10 +1344,7 @@ function LocalFirstBackupProvider({ children }: PropsWithChildren) {
   ));
   const [hydratingFromIdb, setHydratingFromIdb] = useState(() => initialEnvelope?.boardsInIndexedDb === true);
   const [idbRetryTick, setIdbRetryTick] = useState(0);
-  const [pendingBoardRecovery, setPendingBoardRecovery] = useState<{
-    baseState: DeviceState;
-    survivingBoards: Record<string, StoredBoardRecord>;
-  } | null>(null);
+  const [pendingBoardRecovery, setPendingBoardRecovery] = useState<PendingBoardRecovery | null>(null);
   const clearPendingBoardRecovery = useCallback(() => setPendingBoardRecovery(null), []);
 
   useEffect(() => {
@@ -1296,16 +1353,26 @@ function LocalFirstBackupProvider({ children }: PropsWithChildren) {
     let retryTimer: number | undefined;
     void loadAllBoardsFromStore().then((loaded) => {
       if (cancelled) return;
-      if (loaded === null) {
-        // A transient IndexedDB read error must not replace intact offline
-        // drawings with older Convex backups; retry reading IndexedDB.
-        retryTimer = window.setTimeout(() => setIdbRetryTick((tick) => tick + 1), 1_000);
-        return;
-      }
       const expectedDates = new Set<string>([
         ...initialEnvelope.storedBoardDates,
         ...Object.keys(initialEnvelope.state.boardRevisions),
       ]);
+      if (loaded === null) {
+        // Retry briefly for transient IndexedDB errors so intact offline
+        // drawings aren't overwritten, but fall back to Convex recovery if
+        // IndexedDB is unavailable or persistently broken so the wall can open.
+        if (isBoardStoreAvailable() && idbRetryTick < MAX_IDB_READ_RETRIES) {
+          retryTimer = window.setTimeout(() => setIdbRetryTick((tick) => tick + 1), 1_000);
+          return;
+        }
+        setPendingBoardRecovery({
+          baseState: initialEnvelope.state,
+          survivingBoards: {},
+          expectedDates,
+        });
+        setHydratingFromIdb(false);
+        return;
+      }
       const missingAny = [...expectedDates].some((date) => !(date in loaded));
       if (!missingAny) {
         setState(mergeLoadedBoards(initialEnvelope.state, loaded));
@@ -1316,6 +1383,7 @@ function LocalFirstBackupProvider({ children }: PropsWithChildren) {
         setPendingBoardRecovery({
           baseState: initialEnvelope.state,
           survivingBoards: loaded,
+          expectedDates,
         });
       }
       setHydratingFromIdb(false);
