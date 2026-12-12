@@ -851,6 +851,8 @@ async function recoverDeviceState(client: ConvexReactClient) {
     return {
       backedUp: reconciled.backedUp,
       state: { ...state, revision: reconciled.revision, boardRevisions: reconciled.boardRevisions },
+      // If IndexedDB could not be read, do not write older Convex copies over it.
+      canWriteIdb: survivingIdb !== null,
     };
   };
 
@@ -921,7 +923,7 @@ async function recoverMissingBoards(
         if (!(date in mergedBoards)) mergedBoards[date] = strokes;
       }
     }
-    if (!backup && hasMissing()) {
+    if (hasMissing()) {
       const legacyBoards = await collectPages((cursor) => client.query(api.boards.list, {
         deviceToken,
         paginationOpts: { cursor, numItems: RECOVERY_PAGE_SIZE },
@@ -948,6 +950,7 @@ async function recoverMissingBoards(
       revision: reconciled.revision,
       boardRevisions: reconciled.boardRevisions,
     },
+    canWriteIdb: true,
   };
 }
 
@@ -1018,7 +1021,7 @@ function useDeviceBackup(
         strokes: boundBoardStrokes(strokes),
         revision: boardRevision(recovered.state, date),
       }));
-      const savedInIdb = await saveBoardsToStore(records);
+      const savedInIdb = recovered.canWriteIdb ? await saveBoardsToStore(records) : false;
       if (cancelled) return;
       if (savedInIdb) {
         persistence.markBoardsStoredInIdb(recovered.state.boards, recovered.state.boardRevisions);
