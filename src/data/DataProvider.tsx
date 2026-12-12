@@ -277,14 +277,19 @@ function readStoredEnvelope(key: string): StoredEnvelope | null {
 
 type WriteDeviceOptions =
   | { boardsInIndexedDb: false }
-  | { boardsInIndexedDb: true; durableBoardRevisions: Record<string, number>; storedBoardDates: string[] };
+  | {
+      boardsInIndexedDb: true;
+      durableBoardRevisions: Record<string, number>;
+      storedBoardDates: string[];
+      inlineBoards?: Record<string, Stroke[]>;
+    };
 
 function writeDeviceState(state: DeviceState, options: WriteDeviceOptions): boolean {
   try {
     const payload = options.boardsInIndexedDb
       ? {
           ...state,
-          boards: {},
+          boards: options.inlineBoards ?? {},
           boardRevisions: options.durableBoardRevisions,
           boardsInIndexedDb: true,
           storedBoardDates: options.storedBoardDates,
@@ -297,6 +302,12 @@ function writeDeviceState(state: DeviceState, options: WriteDeviceOptions): bool
     // out of a React effect and crash the wall.
     return false;
   }
+}
+
+function mergeStrokeLists(existing: Stroke[], incoming: Stroke[]): Stroke[] {
+  const seen = new Set(existing.map((stroke) => stroke.id));
+  const combined = [...existing, ...incoming.filter((stroke) => !seen.has(stroke.id))];
+  return boundBoardStrokes(combined);
 }
 
 type PersistenceHandle = {
@@ -313,16 +324,25 @@ type PersistenceHandle = {
 // in IndexedDB, and bounds debounce wait so a sustained burst flushes every 2s.
 function useDevicePersistence(
   state: DeviceState | null,
+  setState: Dispatch<SetStateAction<DeviceState | null>>,
   initialEnvelope: StoredEnvelope | null,
 ): PersistenceHandle {
-  const dirtyBoards = useRef(new Set<string>());
+  // Any boards left inline in an IndexedDB-mode envelope (saved while IDB was
+  // unavailable) start dirty so they migrate into IndexedDB on the next flush.
+  const dirtyBoards = useRef(new Set<string>(
+    initialEnvelope?.boardsInIndexedDb ? Object.keys(initialEnvelope.state.boards) : [],
+  ));
   // Synchronous buffer for strokes staged right before pagehide, before React
   // has had a chance to commit the new state render.
   const stagedBoards = useRef(new Map<string, Stroke[]>());
+  // Dates saved inline in localStorage while IndexedDB writes are suspended.
+  const fallbackInlineBoards = useRef<Record<string, Stroke[]>>(
+    initialEnvelope?.boardsInIndexedDb ? { ...initialEnvelope.state.boards } : {},
+  );
   const boardsInIdb = useRef(initialEnvelope?.boardsInIndexedDb === true);
   const needsInitialMigration = useRef(initialEnvelope?.boardsInIndexedDb !== true);
-  // Set when IndexedDB was unreadable at startup: never write over unread
-  // IndexedDB rows for the rest of this session.
+  // Set when IndexedDB was unreadable at startup: probe IndexedDB before
+  // writing so we merge any surviving unread rows instead of overwriting them.
   const idbWritesSuspended = useRef(false);
   const durableBoardDates = useRef(new Set<string>(initialEnvelope?.storedBoardDates ?? []));
   const durableBoardRevisions = useRef<Record<string, number>>({
@@ -361,34 +381,96 @@ function useDevicePersistence(
 
           const dates = [...dirtyBoards.current];
           let idbFailed = false;
-          if (idbWritesSuspended.current && boardsInIdb.current && dates.length > 0) {
-            // Board edits cannot be persisted locally while IndexedDB writes
-            // are suspended and localStorage holds only metadata, so report
-            // not-durable to keep Convex from advancing past unread IDB rows.
-            idbFailed = true;
-            allSaved = false;
-          } else if (!idbWritesSuspended.current && isBoardStoreAvailable() && (dates.length > 0 || needsInitialMigration.current)) {
+          let recoveredOnResume: Record<string, StoredBoardRecord> | null = null;
+
+          if (idbWritesSuspended.current && dates.length > 0) {
+            // Re-probe IndexedDB when new edits arrive: if it recovered, merge
+            // surviving unread rows before writing; if still down, fall back to
+            // inline localStorage for the edited dates so drawings aren't lost.
+            const loaded = await loadAllBoardsFromStore();
+            if (loaded !== null) {
+              idbWritesSuspended.current = false;
+              recoveredOnResume = loaded;
+              for (const [date, record] of Object.entries(loaded)) {
+                durableBoardDates.current.add(date);
+                if (isValidRevision(record.revision)) {
+                  durableBoardRevisions.current[date] = Math.max(
+                    durableBoardRevisions.current[date] ?? 0,
+                    record.revision,
+                  );
+                }
+              }
+            } else {
+              for (const date of dates) {
+                const staged = stagedBoards.current.get(date);
+                const snapshotStrokes = snapshot.boards[date] ?? [];
+                const strokes = boundBoardStrokes(staged ?? snapshotStrokes);
+                fallbackInlineBoards.current[date] = strokes;
+                const isAheadOfSnapshot = staged !== undefined && staged !== snapshotStrokes;
+                durableBoardRevisions.current[date] = isAheadOfSnapshot
+                  ? Math.max(boardRevision(snapshot, date), snapshot.revision + 1)
+                  : boardRevision(snapshot, date);
+              }
+            }
+          }
+
+          if (!idbWritesSuspended.current && isBoardStoreAvailable() && (dates.length > 0 || needsInitialMigration.current)) {
             dirtyBoards.current.clear();
+            const isMigration = needsInitialMigration.current;
             const entries: StoredBoardRecord[] = dates.map((date) => {
               const staged = stagedBoards.current.get(date);
               const snapshotStrokes = snapshot.boards[date] ?? [];
-              const strokes = boundBoardStrokes(staged ?? snapshotStrokes);
+              let strokes = boundBoardStrokes(staged ?? snapshotStrokes);
               const isAheadOfSnapshot = staged !== undefined && staged !== snapshotStrokes;
-              const revision = isAheadOfSnapshot
+              let revision = isAheadOfSnapshot
                 ? Math.max(boardRevision(snapshot, date), snapshot.revision + 1)
                 : boardRevision(snapshot, date);
+              const unread = recoveredOnResume?.[date];
+              if (unread) {
+                strokes = mergeStrokeLists(unread.strokes, strokes);
+                revision = Math.max(revision, (unread.revision ?? 0) + 1);
+              }
               return { date, strokes, revision };
             });
-            const saved = await saveBoardsToStore(entries);
-            if (saved) {
+            const result = await saveBoardsToStore(entries, { preserveNewer: isMigration });
+            if (result.saved) {
               boardsInIdb.current = true;
               needsInitialMigration.current = false;
+              const toMergeIntoState: Record<string, StoredBoardRecord> = {
+                ...(recoveredOnResume ?? {}),
+                ...result.preservedNewer,
+              };
               for (const entry of entries) {
+                const preserved = result.preservedNewer[entry.date];
                 durableBoardDates.current.add(entry.date);
-                durableBoardRevisions.current[entry.date] = entry.revision ?? 1;
+                durableBoardRevisions.current[entry.date] = preserved?.revision ?? entry.revision ?? 1;
+                delete fallbackInlineBoards.current[entry.date];
                 if (stagedBoards.current.get(entry.date) === entry.strokes) {
                   stagedBoards.current.delete(entry.date);
                 }
+                if (recoveredOnResume?.[entry.date] && !preserved) {
+                  toMergeIntoState[entry.date] = entry;
+                }
+              }
+              if (Object.keys(toMergeIntoState).length > 0) {
+                setState((current) => {
+                  if (!current) return current;
+                  const nextBoards = { ...current.boards };
+                  const nextRevisions = { ...current.boardRevisions };
+                  let nextRev = current.revision;
+                  for (const [date, record] of Object.entries(toMergeIntoState)) {
+                    const currentRev = nextRevisions[date] ?? 0;
+                    const recordRev = record.revision ?? 0;
+                    if (!(date in nextBoards) || recordRev >= currentRev) {
+                      nextBoards[date] = record.strokes;
+                      if (isValidRevision(record.revision)) {
+                        nextRevisions[date] = record.revision;
+                        nextRev = Math.max(nextRev, record.revision);
+                      }
+                    }
+                  }
+                  return { ...current, boards: nextBoards, boardRevisions: nextRevisions, revision: nextRev };
+                });
               }
             } else {
               idbFailed = true;
@@ -397,11 +479,15 @@ function useDevicePersistence(
             }
           }
 
+          const inlineBoards = Object.keys(fallbackInlineBoards.current).length > 0
+            ? { ...fallbackInlineBoards.current }
+            : undefined;
           const metaSaved = boardsInIdb.current
             ? writeDeviceState(snapshot, {
                 boardsInIndexedDb: true,
                 durableBoardRevisions: { ...durableBoardRevisions.current },
                 storedBoardDates: [...durableBoardDates.current].sort(),
+                inlineBoards,
               })
             : writeDeviceState(snapshot, { boardsInIndexedDb: false });
           if (!metaSaved) allSaved = false;
@@ -419,7 +505,7 @@ function useDevicePersistence(
     // line runs; never store an already-settled promise in inFlightPersist.
     if (!finished) inFlightPersist.current = run;
     return run;
-  }, []);
+  }, [setState]);
 
   useEffect(() => {
     if (!state) return;
@@ -462,6 +548,7 @@ function useDevicePersistence(
     needsInitialMigration.current = false;
     dirtyBoards.current.clear();
     stagedBoards.current.clear();
+    fallbackInlineBoards.current = {};
     durableBoardDates.current = new Set(Object.keys(boards));
     durableBoardRevisions.current = { ...boardRevisions };
   }, []);
@@ -472,6 +559,7 @@ function useDevicePersistence(
     needsInitialMigration.current = true;
     dirtyBoards.current.clear();
     stagedBoards.current.clear();
+    fallbackInlineBoards.current = {};
     durableBoardDates.current.clear();
     durableBoardRevisions.current = {};
   }, []);
@@ -737,6 +825,18 @@ function mergeLoadedBoards(baseState: DeviceState, loaded: Record<string, Stored
       revision = Math.max(revision, merged);
     }
   }
+  // Preserve any fallback inline boards saved while IndexedDB was unreadable
+  // when they are absent from IndexedDB or carry a newer revision.
+  for (const [date, inlineStrokes] of Object.entries(baseState.boards)) {
+    const idbRecord = loaded[date];
+    const inlineRev = baseState.boardRevisions[date] ?? 0;
+    const idbRev = idbRecord?.revision ?? 0;
+    if (!idbRecord) {
+      boards[date] = inlineStrokes;
+    } else if (inlineRev > idbRev) {
+      boards[date] = mergeStrokeLists(idbRecord.strokes, inlineStrokes);
+    }
+  }
   return { ...baseState, boards, boardRevisions, revision };
 }
 
@@ -750,7 +850,7 @@ function LocalDataProvider({ children }: PropsWithChildren) {
     return initialEnvelope.boardsInIndexedDb ? null : initialEnvelope.state;
   });
 
-  const persistence = useDevicePersistence(state, initialEnvelope);
+  const persistence = useDevicePersistence(state, setState, initialEnvelope);
   const [idbRetryTick, setIdbRetryTick] = useState(0);
 
   useEffect(() => {
@@ -1053,30 +1153,36 @@ function useDeviceBackup(
         strokes: boundBoardStrokes(strokes),
         revision: boardRevision(recovered.state, date),
       }));
-      const savedInIdb = recovered.canWriteIdb ? await saveBoardsToStore(records) : false;
+      const saveResult = recovered.canWriteIdb
+        ? await saveBoardsToStore(records, { preserveNewer: true })
+        : { saved: false, preservedNewer: {} };
+      const savedInIdb = saveResult.saved;
+      const finalState = Object.keys(saveResult.preservedNewer).length > 0
+        ? mergeLoadedBoards(recovered.state, saveResult.preservedNewer)
+        : recovered.state;
       if (cancelled) return;
       if (savedInIdb) {
-        persistence.markBoardsStoredInIdb(recovered.state.boards, recovered.state.boardRevisions);
-        writeDeviceState(recovered.state, {
+        persistence.markBoardsStoredInIdb(finalState.boards, finalState.boardRevisions);
+        writeDeviceState(finalState, {
           boardsInIndexedDb: true,
-          durableBoardRevisions: { ...recovered.state.boardRevisions },
-          storedBoardDates: Object.keys(recovered.state.boards).sort(),
+          durableBoardRevisions: { ...finalState.boardRevisions },
+          storedBoardDates: Object.keys(finalState.boards).sort(),
         });
       } else if (!recovered.canWriteIdb) {
-        // IndexedDB was unreadable, so suspend IndexedDB writes for this
-        // session rather than letting a later flush overwrite surviving rows.
+        // IndexedDB was unreadable, so suspend IndexedDB writes until it can
+        // be read and merged safely, rather than overwriting surviving rows.
         const preserveIdbPointer = pendingBoardRecovery !== null;
         persistence.markIdbWritesSuspended(preserveIdbPointer);
         if (!preserveIdbPointer) {
-          writeDeviceState(recovered.state, { boardsInIndexedDb: false });
+          writeDeviceState(finalState, { boardsInIndexedDb: false });
         }
       } else {
         persistence.markBoardsInlineFallback();
-        writeDeviceState(recovered.state, { boardsInIndexedDb: false });
+        writeDeviceState(finalState, { boardsInIndexedDb: false });
       }
       backedUpBoards.current = recovered.backedUp;
       clearPendingBoardRecovery();
-      setState(recovered.state);
+      setState(finalState);
     }).catch((error: unknown) => {
       if (!cancelled) fail(`Could not load the backup: ${errorMessage(error)}`);
     });
@@ -1411,15 +1517,17 @@ function LocalFirstBackupProvider({ children }: PropsWithChildren) {
           });
           setHydratingFromIdb(false);
         }
-        if (isBoardStoreAvailable()) {
-          retryTimer = window.setTimeout(
-            () => setIdbRetryTick((tick) => tick + 1),
-            hydratingFromIdb ? 1_000 : 2_000,
-          );
-        }
+        // Keep polling even if the API was temporarily unavailable so an
+        // offline kiosk opens locally as soon as IndexedDB returns.
+        retryTimer = window.setTimeout(
+          () => setIdbRetryTick((tick) => tick + 1),
+          hydratingFromIdb ? 1_000 : 2_000,
+        );
         return;
       }
-      const missingAny = [...expectedDates].some((date) => !(date in loaded));
+      const missingAny = [...expectedDates].some(
+        (date) => !(date in loaded) && !(date in initialEnvelope.state.boards),
+      );
       if (!missingAny) {
         setPendingBoardRecovery(null);
         setState(mergeLoadedBoards(initialEnvelope.state, loaded));
@@ -1442,7 +1550,7 @@ function LocalFirstBackupProvider({ children }: PropsWithChildren) {
     };
   }, [hydratingFromIdb, idbRetryTick, initialEnvelope, pendingBoardRecovery?.idbUnreadable, state]);
 
-  const persistence = useDevicePersistence(state, initialEnvelope);
+  const persistence = useDevicePersistence(state, setState, initialEnvelope);
   const backupStatus = useDeviceBackup(
     state,
     setState,
