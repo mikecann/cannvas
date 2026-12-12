@@ -561,14 +561,22 @@ sudo install -m 0644 deploy/cannvas-web.service deploy/cannvas-poweroff.service 
 sudo install -m 0644 deploy/50-cannvas-poweroff.rules /etc/polkit-1/rules.d/
 sudo install -m 0755 deploy/cannvas-ha-shutdown /usr/local/bin/
 
-# Kiosk watchdog (a user timer, like the kiosk itself)
-sudo install -m 0755 deploy/cannvas-kiosk-watchdog /usr/local/bin/
-install -m 0644 deploy/cannvas-kiosk-watchdog.service \
+# Kiosk and watchdog (user units)
+sudo install -m 0755 deploy/cannvas-kiosk deploy/cannvas-kiosk-watchdog /usr/local/bin/
+install -m 0644 deploy/cannvas-kiosk.service deploy/cannvas-kiosk-watchdog.service \
   deploy/cannvas-kiosk-watchdog.timer ~/.config/systemd/user/
+install -D -m 0644 deploy/cannvas-chromium-scope-memory.conf \
+  ~/.config/systemd/user/app-org.chromium.Chromium-.scope.d/cannvas-memory.conf
 
-# Smaller journal on the SD card
+# Smaller journal on the SD card, plus the Pi's hardware watchdog
 sudo install -D -m 0644 deploy/journald-cannvas.conf \
   /etc/systemd/journald.conf.d/cannvas.conf
+sudo install -D -m 0644 deploy/systemd-watchdog.conf \
+  /etc/systemd/system.conf.d/cannvas-watchdog.conf
+
+# Enable kernel memory cgroups (Raspberry Pi OS disables them by default, which
+# otherwise makes every MemoryMax/MemoryHigh directive a silent no-op). Add
+# cgroup_enable=memory to the single line in /boot/firmware/cmdline.txt and reboot.
 
 sudo systemctl daemon-reload
 sudo systemctl restart systemd-journald
@@ -750,11 +758,14 @@ it in `/var/lib/cannvas/openrouter.json` on the Pi, readable only by `pi`.
 
 The page POSTs to `/api/heartbeat` every 30 seconds from the app shell, so
 the pings stop if React stops rendering. The server records the time in `/run/cannvas/heartbeat`, and the
-`cannvas-kiosk-watchdog` user timer restarts `cannvas-kiosk.service` if no ping
-has arrived for three minutes. It does nothing until the first ping after boot,
-skips a kiosk that started in the last three minutes or a web server that is
-down, and restarts only once per silence, so a page that never pings can't
-cause a restart loop.
+`cannvas-kiosk-watchdog` user timer checks every 30 seconds and restarts
+`cannvas-kiosk.service` if a running page has been silent for three minutes, or
+if a newly launched Chromium has not sent its first ping after 45 seconds. It
+skips a kiosk that is still waiting for the TV or a web server that is down, and
+retries at most twice per silence, so a broken page can't cause a restart loop.
+`cannvas-llm.service` also waits up to 90 seconds for the first heartbeat at
+boot (with `IOSchedulingClass=idle`) so model loading doesn't starve Chromium's
+startup.
 
 ## How the data is handled
 

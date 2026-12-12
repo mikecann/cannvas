@@ -7,3 +7,13 @@ ExecStart=/usr/local/bin/cannvas-kiosk
 Restart=always
 RestartSec=5
 TimeoutStopSec=10
+# Keep a runaway tab or GPU cache from starving the Pi into SD-card swap
+# thrashing. Requires cgroup_enable=memory in /boot/firmware/cmdline.txt.
+# OOMScoreAdjust is inherited by Chromium's browser process even after it
+# moves to a transient scope, so the browser is always killed before core OS
+# services.
+MemoryHigh=1280M
+MemoryMax=1600M
+MemorySwapMax=0
+OOMPolicy=kill
+OOMScoreAdjust=300
