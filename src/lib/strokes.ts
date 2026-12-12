@@ -37,7 +37,11 @@ export function compactStroke(
   maxPoints = MAX_STROKE_POINTS,
 ): Stroke {
   if (stroke.kind === "sticker" || stroke.points.length <= 1) {
-    return { ...stroke, points: stroke.points.map(roundPoint) };
+    const rounded = stroke.points.map(roundPoint);
+    return {
+      ...stroke,
+      points: rounded.length > maxPoints ? thinPointsToLimit(rounded, maxPoints) : rounded,
+    };
   }
   const points: Point[] = [];
   for (const raw of stroke.points) {
@@ -79,7 +83,7 @@ export function appendStrokePoint(
 
   // Halve point density on overflow so a continuous drag doesn't re-thin on
   // every single subsequent pointermove.
-  const target = Math.max(2, Math.floor(maxPoints / 2) + 1);
+  const target = Math.min(maxPoints, Math.max(1, Math.floor(maxPoints / 2) + 1));
   stroke.points = thinPointsToLimit(stroke.points, target);
   return "compacted";
 }

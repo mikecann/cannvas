@@ -53,7 +53,7 @@ test("boundBoardStrokes simplifies older strokes first before dropping oldest st
   assert.equal(bounded[0].id, "old");
   assert.ok(bounded[0].points.length < old.points.length);
   // The newest stroke stays untouched while simplifying older ones is enough.
-  assert.deepEqual(bounded[1], recent);
+  assert.deepEqual(bounded[1], makeStroke("recent", 80, 0.0006));
 });
 
 test("boundBoardStrokes drops oldest strokes when simplification alone cannot fit the point cap", () => {
@@ -62,7 +62,7 @@ test("boundBoardStrokes drops oldest strokes when simplification alone cannot fi
 
   const totalPoints = bounded.reduce((sum, stroke) => sum + stroke.points.length, 0);
   assert.ok(totalPoints <= 120);
-  assert.equal(bounded.at(-1)?.id, "s-19");
+  assert.deepEqual(bounded.map(({ id }) => id), ["s-17", "s-18", "s-19"]);
 });
 
 test("boundBoardStrokes caps a lone oversized legacy stroke below Convex's 8192 array limit", () => {

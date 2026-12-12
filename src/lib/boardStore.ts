@@ -81,9 +81,9 @@ export async function loadAllBoardsFromStore(): Promise<Record<string, StoredBoa
 }
 
 export async function saveBoardsToStore(entries: ReadonlyArray<StoredBoardRecord>): Promise<boolean> {
-  if (entries.length === 0) return true;
   const db = await openBoardDb();
   if (!db) return false;
+  if (entries.length === 0) return true;
   return new Promise<boolean>((resolve) => {
     try {
       const tx = db.transaction(STORE_NAME, "readwrite");
