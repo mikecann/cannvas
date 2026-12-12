@@ -27,7 +27,13 @@ import {
   toBackupState,
   toBackupStrokes,
 } from "../lib/deviceBackup";
-import { compactStrokes } from "../lib/strokes";
+import {
+  isBoardStoreAvailable,
+  loadAllBoardsFromStore,
+  saveBoardsToStore,
+  type StoredBoardRecord,
+} from "../lib/boardStore";
+import { boundBoardStrokes } from "../lib/strokes";
 import { homeCalendarRange } from "../lib/calendar";
 import { usePolling } from "../lib/usePolling";
 import type {
@@ -60,6 +66,8 @@ const DEVICE_ID = import.meta.env.VITE_CANNVAS_DEVICE_ID
 // that never includes this module.
 const DEVICE_TOKEN = import.meta.env.VITE_CANNVAS_DEVICE_TOKEN?.trim() ?? "";
 const BACKUP_DEBOUNCE_MS = 500;
+const PERSIST_DEBOUNCE_MS = 400;
+const MAX_PERSIST_WAIT_MS = 2_000;
 const RECOVERY_PAGE_SIZE = 50;
 const CALENDAR_CACHE_KEY = "cannvas-calendar-cache-v1";
 const CALENDAR_REQUEST_TIMEOUT_MS = 30_000;
@@ -237,17 +245,221 @@ function nextTabletDueDate(tablet: TabletSchedule): string | undefined {
   return nextDate;
 }
 
-function readStoredState(key: string): DeviceState | null {
+type StoredDevicePayload = Partial<LocalState & Pick<DeviceState, "revision" | "tabletScheduleVersion" | "boardRevisions">> & {
+  boardsInIndexedDb?: boolean;
+  storedBoardDates?: string[];
+};
+
+type StoredEnvelope = {
+  state: DeviceState;
+  boardsInIndexedDb: boolean;
+  storedBoardDates: string[];
+};
+
+function readStoredEnvelope(key: string): StoredEnvelope | null {
   try {
     const stored = window.localStorage.getItem(key);
-    return stored ? toDeviceState(JSON.parse(stored) as Partial<DeviceState>) : null;
+    if (!stored) return null;
+    const parsed = JSON.parse(stored) as StoredDevicePayload;
+    const storedBoardDates = Array.isArray(parsed.storedBoardDates)
+      ? parsed.storedBoardDates.filter((date): date is string => typeof date === "string")
+      : [];
+    return {
+      state: toDeviceState(parsed),
+      boardsInIndexedDb: parsed.boardsInIndexedDb === true,
+      storedBoardDates,
+    };
   } catch {
     return null;
   }
 }
 
-function writeDeviceState(state: DeviceState) {
-  window.localStorage.setItem(DEVICE_STORAGE_KEY, JSON.stringify(state));
+type WriteDeviceOptions =
+  | { boardsInIndexedDb: false }
+  | { boardsInIndexedDb: true; durableBoardRevisions: Record<string, number>; storedBoardDates: string[] };
+
+function writeDeviceState(state: DeviceState, options: WriteDeviceOptions): boolean {
+  try {
+    const payload = options.boardsInIndexedDb
+      ? {
+          ...state,
+          boards: {},
+          boardRevisions: options.durableBoardRevisions,
+          boardsInIndexedDb: true,
+          storedBoardDates: options.storedBoardDates,
+        }
+      : { ...state, boardsInIndexedDb: false };
+    window.localStorage.setItem(DEVICE_STORAGE_KEY, JSON.stringify(payload));
+    return true;
+  } catch {
+    // localStorage is capped around 5 MiB. Never throw QuotaExceededError
+    // out of a React effect and crash the wall.
+    return false;
+  }
+}
+
+type PersistenceHandle = {
+  stageBoardWrite: (date: string, strokes: Stroke[]) => void;
+  persistNow: () => Promise<boolean>;
+  markBoardsStoredInIdb: (boards: Record<string, Stroke[]>, boardRevisions: Record<string, number>) => void;
+  markBoardsInlineFallback: () => void;
+};
+
+// Persists whiteboards per date in IndexedDB (with each row's revision) and
+// keeps only lightweight metadata in localStorage. Serializes flushes so
+// localStorage never publishes a board revision before its strokes are durable
+// in IndexedDB, and bounds debounce wait so a sustained burst flushes every 2s.
+function useDevicePersistence(
+  state: DeviceState | null,
+  initialEnvelope: StoredEnvelope | null,
+): PersistenceHandle {
+  const dirtyBoards = useRef(new Set<string>());
+  // Synchronous buffer for strokes staged right before pagehide, before React
+  // has had a chance to commit the new state render.
+  const stagedBoards = useRef(new Map<string, Stroke[]>());
+  const boardsInIdb = useRef(initialEnvelope?.boardsInIndexedDb === true);
+  const needsInitialMigration = useRef(initialEnvelope?.boardsInIndexedDb !== true);
+  const durableBoardDates = useRef(new Set<string>(initialEnvelope?.storedBoardDates ?? []));
+  const durableBoardRevisions = useRef<Record<string, number>>({
+    ...(initialEnvelope?.state.boardRevisions ?? {}),
+  });
+  const persisting = useRef(false);
+  const rerun = useRef(false);
+  const lastFlushSucceeded = useRef(true);
+  const firstPendingAt = useRef<number | null>(null);
+  const debounceTimer = useRef<number | undefined>(undefined);
+  const latestState = useRef(state);
+  useEffect(() => {
+    latestState.current = state;
+  }, [state]);
+
+  const persistNow = useCallback(async (): Promise<boolean> => {
+    window.clearTimeout(debounceTimer.current);
+    debounceTimer.current = undefined;
+    firstPendingAt.current = null;
+    if (persisting.current) {
+      rerun.current = true;
+      return lastFlushSucceeded.current;
+    }
+
+    persisting.current = true;
+    let allSaved = true;
+    try {
+      for (;;) {
+        rerun.current = false;
+        const snapshot = latestState.current;
+        if (!snapshot) return true;
+
+        if (needsInitialMigration.current) {
+          for (const date of Object.keys(snapshot.boards)) dirtyBoards.current.add(date);
+        }
+
+        const dates = [...dirtyBoards.current];
+        let idbFailed = false;
+        if (isBoardStoreAvailable() && (dates.length > 0 || needsInitialMigration.current)) {
+          dirtyBoards.current.clear();
+          const entries: StoredBoardRecord[] = dates.map((date) => {
+            const staged = stagedBoards.current.get(date);
+            const strokes = staged ?? snapshot.boards[date] ?? [];
+            const revision = staged
+              ? Math.max(boardRevision(snapshot, date), snapshot.revision + 1)
+              : boardRevision(snapshot, date);
+            return { date, strokes, revision };
+          });
+          const saved = await saveBoardsToStore(entries);
+          if (saved) {
+            boardsInIdb.current = true;
+            needsInitialMigration.current = false;
+            for (const entry of entries) {
+              durableBoardDates.current.add(entry.date);
+              durableBoardRevisions.current[entry.date] = entry.revision ?? 1;
+              if (stagedBoards.current.get(entry.date) === entry.strokes) {
+                stagedBoards.current.delete(entry.date);
+              }
+            }
+          } else {
+            idbFailed = true;
+            allSaved = false;
+            for (const date of dates) dirtyBoards.current.add(date);
+          }
+        }
+
+        if (boardsInIdb.current) {
+          writeDeviceState(snapshot, {
+            boardsInIndexedDb: true,
+            durableBoardRevisions: { ...durableBoardRevisions.current },
+            storedBoardDates: [...durableBoardDates.current].sort(),
+          });
+        } else {
+          writeDeviceState(snapshot, { boardsInIndexedDb: false });
+        }
+
+        if (idbFailed || (!rerun.current && latestState.current === snapshot)) break;
+      }
+      lastFlushSucceeded.current = allSaved;
+      return allSaved;
+    } finally {
+      persisting.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!state) return;
+    const now = Date.now();
+    firstPendingAt.current ??= now;
+    const remainingMaxWait = MAX_PERSIST_WAIT_MS - (now - firstPendingAt.current);
+    window.clearTimeout(debounceTimer.current);
+    if (remainingMaxWait <= 0) {
+      void persistNow();
+      return;
+    }
+    debounceTimer.current = window.setTimeout(
+      () => void persistNow(),
+      Math.min(PERSIST_DEBOUNCE_MS, remainingMaxWait),
+    );
+  }, [persistNow, state]);
+
+  useEffect(() => {
+    const flushOnHide = () => {
+      void persistNow();
+    };
+    window.addEventListener("pagehide", flushOnHide);
+    return () => {
+      window.removeEventListener("pagehide", flushOnHide);
+      window.clearTimeout(debounceTimer.current);
+    };
+  }, [persistNow]);
+
+  const stageBoardWrite = useCallback((date: string, strokes: Stroke[]) => {
+    dirtyBoards.current.add(date);
+    stagedBoards.current.set(date, strokes);
+  }, []);
+
+  const markBoardsStoredInIdb = useCallback((
+    boards: Record<string, Stroke[]>,
+    boardRevisions: Record<string, number>,
+  ) => {
+    boardsInIdb.current = true;
+    needsInitialMigration.current = false;
+    dirtyBoards.current.clear();
+    stagedBoards.current.clear();
+    durableBoardDates.current = new Set(Object.keys(boards));
+    durableBoardRevisions.current = { ...boardRevisions };
+  }, []);
+
+  const markBoardsInlineFallback = useCallback(() => {
+    boardsInIdb.current = false;
+    needsInitialMigration.current = true;
+    dirtyBoards.current.clear();
+    stagedBoards.current.clear();
+    durableBoardDates.current.clear();
+    durableBoardRevisions.current = {};
+  }, []);
+
+  return useMemo(
+    () => ({ stageBoardWrite, persistNow, markBoardsStoredInIdb, markBoardsInlineFallback }),
+    [markBoardsInlineFallback, markBoardsStoredInIdb, persistNow, stageBoardWrite],
+  );
 }
 
 type UpdateState = (update: (current: DeviceState) => LocalState & Partial<Pick<DeviceState, "boardRevisions">>) => void;
@@ -264,6 +476,7 @@ type DeviceSlices = {
 function useDeviceSlices(
   state: DeviceState | null,
   setState: Dispatch<SetStateAction<DeviceState | null>>,
+  stageBoardWrite: (date: string, strokes: Stroke[]) => void,
 ): DeviceSlices {
   const updateState = useCallback<UpdateState>((update) => {
     setState((current) => {
@@ -290,13 +503,15 @@ function useDeviceSlices(
       .map(([date]) => date),
     getBoard: (date) => boardMap[date] ?? [],
     saveBoard: async (date, strokes) => {
+      const bounded = boundBoardStrokes(strokes);
+      stageBoardWrite(date, bounded);
       updateState((current) => ({
         ...current,
-        boards: { ...current.boards, [date]: compactStrokes(strokes) },
+        boards: { ...current.boards, [date]: bounded },
         boardRevisions: { ...current.boardRevisions, [date]: current.revision + 1 },
       }));
     },
-  }), [boardMap, updateState]);
+  }), [boardMap, stageBoardWrite, updateState]);
 
   const chores = useMemo<ChoresData>(() => ({
     chores: choreList,
@@ -482,16 +697,44 @@ function DataContexts({ boards, chores, tablets, todos, calendar, news, status, 
 const LOCAL_STATUS: DeviceStatus = { isReady: true, backupStatus: { state: "local" }, mode: "local" };
 const PREVIEW_NEWS: NewsData = { newsHeadlines: PREVIEW_HEADLINES };
 
+function mergeLoadedBoards(baseState: DeviceState, loaded: Record<string, StoredBoardRecord>): DeviceState {
+  const boards: Record<string, Stroke[]> = {};
+  const boardRevisions: Record<string, number> = { ...baseState.boardRevisions };
+  let revision = baseState.revision;
+  for (const [date, record] of Object.entries(loaded)) {
+    boards[date] = record.strokes;
+    if (isValidRevision(record.revision)) {
+      const merged = Math.max(boardRevisions[date] ?? 0, record.revision);
+      boardRevisions[date] = merged;
+      revision = Math.max(revision, merged);
+    }
+  }
+  return { ...baseState, boards, boardRevisions, revision };
+}
+
 function LocalDataProvider({ children }: PropsWithChildren) {
-  const [state, setState] = useState<DeviceState | null>(() =>
-    readStoredState(DEVICE_STORAGE_KEY)
-    ?? readStoredState(LEGACY_LOCAL_STORAGE_KEY)
-    ?? toDeviceState({}),
+  const [initialEnvelope] = useState<StoredEnvelope | null>(() =>
+    readStoredEnvelope(DEVICE_STORAGE_KEY)
+    ?? readStoredEnvelope(LEGACY_LOCAL_STORAGE_KEY),
   );
+  const [state, setState] = useState<DeviceState | null>(() => {
+    if (!initialEnvelope) return toDeviceState({});
+    return initialEnvelope.boardsInIndexedDb ? null : initialEnvelope.state;
+  });
 
   useEffect(() => {
-    if (state) writeDeviceState(state);
-  }, [state]);
+    if (!initialEnvelope?.boardsInIndexedDb) return;
+    let cancelled = false;
+    void loadAllBoardsFromStore().then((loaded) => {
+      if (cancelled) return;
+      setState(loaded ? mergeLoadedBoards(initialEnvelope.state, loaded) : initialEnvelope.state);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialEnvelope]);
+
+  const { stageBoardWrite } = useDevicePersistence(state, initialEnvelope);
 
   const calendar = useMemo<CalendarData>(() => ({
     calendarEvents: previewCalendarEvents(),
@@ -499,9 +742,13 @@ function LocalDataProvider({ children }: PropsWithChildren) {
     calendarMonth: null,
     loadCalendarRange: async () => undefined,
   }), []);
-  const { boards, chores, tablets, localTodos } = useDeviceSlices(state, setState);
+  const { boards, chores, tablets, localTodos } = useDeviceSlices(state, setState, stageBoardWrite);
+  const status = useMemo<DeviceStatus>(
+    () => ({ ...LOCAL_STATUS, isReady: state !== null }),
+    [state],
+  );
   return (
-    <DataContexts boards={boards} chores={chores} tablets={tablets} todos={localTodos} calendar={calendar} news={PREVIEW_NEWS} status={LOCAL_STATUS}>
+    <DataContexts boards={boards} chores={chores} tablets={tablets} todos={localTodos} calendar={calendar} news={PREVIEW_NEWS} status={status}>
       {children}
     </DataContexts>
   );
@@ -603,9 +850,53 @@ async function recoverDeviceState(client: ConvexReactClient) {
   }));
 }
 
+// Recover only the boards missing from IndexedDB while keeping local chores,
+// completions, tablet schedules, and any surviving boards intact. Prunes any
+// unrecoverable offline-only dates so future restarts do not loop on recovery.
+async function recoverMissingBoards(
+  client: ConvexReactClient,
+  baseState: DeviceState,
+  survivingBoards: Record<string, StoredBoardRecord>,
+) {
+  const deviceBoards = await collectPages((cursor) => client.query(api.deviceBoards.page, {
+    deviceToken: DEVICE_TOKEN,
+    deviceId: DEVICE_ID,
+    paginationOpts: { cursor, numItems: RECOVERY_PAGE_SIZE },
+  }));
+  const hydrated = mergeLoadedBoards(baseState, survivingBoards);
+  const mergedBoards: Record<string, Stroke[]> = { ...hydrated.boards };
+  const serverRevisions: Record<string, number> = {};
+  for (const { date, revision, strokes } of deviceBoards) {
+    serverRevisions[date] = revision;
+    if (!(date in mergedBoards)) mergedBoards[date] = strokes;
+  }
+  // Drop revision entries for dates absent from both IndexedDB and Convex so
+  // an offline-only lost row cannot trap future offline restarts in recovery.
+  const prunedRevisions = Object.fromEntries(
+    Object.entries(hydrated.boardRevisions).filter(([date]) => date in mergedBoards),
+  );
+  const reconciled = reconcileBoardRevisions(
+    { ...hydrated, boards: mergedBoards, boardRevisions: prunedRevisions },
+    serverRevisions,
+  );
+  return {
+    backedUp: reconciled.backedUp,
+    state: {
+      ...hydrated,
+      boards: mergedBoards,
+      revision: reconciled.revision,
+      boardRevisions: reconciled.boardRevisions,
+    },
+  };
+}
+
 function useDeviceBackup(
   state: DeviceState | null,
   setState: Dispatch<SetStateAction<DeviceState | null>>,
+  hydratingFromIdb: boolean,
+  pendingBoardRecovery: { baseState: DeviceState; survivingBoards: Record<string, StoredBoardRecord> } | null,
+  clearPendingBoardRecovery: () => void,
+  persistence: PersistenceHandle,
 ) {
   const client = useConvex();
   const saveBackup = useMutation(api.deviceBackups.save);
@@ -637,17 +928,39 @@ function useDeviceBackup(
     );
   }, []);
 
-  // First run with no local data: recover before the app becomes usable, and
-  // keep retrying rather than starting empty and overwriting the backup.
+  // First run with no local data (or IndexedDB missing expected boards):
+  // recover before the app becomes usable, and keep retrying rather than
+  // starting empty and overwriting the backup.
   useEffect(() => {
-    if (state) return;
+    if (state || hydratingFromIdb) return;
     let cancelled = false;
-    void recoverDeviceState(client).then((recovered) => {
+    const recover = pendingBoardRecovery
+      ? recoverMissingBoards(client, pendingBoardRecovery.baseState, pendingBoardRecovery.survivingBoards)
+      : recoverDeviceState(client);
+    void recover.then(async (recovered) => {
       if (cancelled) return;
       // Persist before exposing the app, so a refresh during the first render
       // cannot send us back to a remote-first state.
-      writeDeviceState(recovered.state);
+      const records: StoredBoardRecord[] = Object.entries(recovered.state.boards).map(([date, strokes]) => ({
+        date,
+        strokes,
+        revision: boardRevision(recovered.state, date),
+      }));
+      const savedInIdb = await saveBoardsToStore(records);
+      if (cancelled) return;
+      if (savedInIdb) {
+        persistence.markBoardsStoredInIdb(recovered.state.boards, recovered.state.boardRevisions);
+        writeDeviceState(recovered.state, {
+          boardsInIndexedDb: true,
+          durableBoardRevisions: { ...recovered.state.boardRevisions },
+          storedBoardDates: Object.keys(recovered.state.boards).sort(),
+        });
+      } else {
+        persistence.markBoardsInlineFallback();
+        writeDeviceState(recovered.state, { boardsInIndexedDb: false });
+      }
       backedUpBoards.current = recovered.backedUp;
+      clearPendingBoardRecovery();
       setState(recovered.state);
     }).catch((error: unknown) => {
       if (!cancelled) fail(`Could not load the backup: ${errorMessage(error)}`);
@@ -655,7 +968,7 @@ function useDeviceBackup(
     return () => {
       cancelled = true;
     };
-  }, [client, fail, retryTick, setState, state]);
+  }, [clearPendingBoardRecovery, client, fail, hydratingFromIdb, pendingBoardRecovery, persistence, retryTick, setState, state]);
 
   const flush = useCallback(async (): Promise<void> => {
     if (running.current) {
@@ -722,7 +1035,14 @@ function useDeviceBackup(
 
         const [date] = boardsNeedingBackup(current, backedUpBoards.current, oversized);
         if (!date) break;
-        const strokes = toBackupStrokes(current.boards[date] ?? []);
+        // Never upload a newer revision to Convex before local persistence has
+        // succeeded, otherwise a reload after a failed local write would
+        // promote the older local strokes over the cloud copy.
+        const durable = await persistence.persistNow();
+        if (!durable) {
+          throw new Error("Could not save the board locally before backing up.");
+        }
+        const strokes = toBackupStrokes(boundBoardStrokes(current.boards[date] ?? []));
         if (jsonLength(strokes) > MAX_BACKUP_JSON_LENGTH) {
           oversized.add(date);
           continue;
@@ -766,11 +1086,10 @@ function useDeviceBackup(
       // Wait a tick so a state change made above has rendered first.
       if (rerunRequested.current && failures.current === 0) window.setTimeout(() => void flush(), 0);
     }
-  }, [client, fail, saveBackup, saveBoard, setState]);
+  }, [client, fail, persistence, saveBackup, saveBoard, setState]);
 
   useEffect(() => {
     if (!state) return;
-    writeDeviceState(state);
     const timer = window.setTimeout(() => void flush(), BACKUP_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [flush, retryTick, state]);
@@ -942,10 +1261,66 @@ function useCanonicalTodos(state: DeviceState | null): TodosData {
 
 function LocalFirstBackupProvider({ children }: PropsWithChildren) {
   // Once this key exists, it is the authority. Remote values are used only
-  // for first-run recovery and are never reconciled over local actions.
-  const [state, setState] = useState<DeviceState | null>(() => readStoredState(DEVICE_STORAGE_KEY));
-  const backupStatus = useDeviceBackup(state, setState);
-  const { boards, chores, tablets } = useDeviceSlices(state, setState);
+  // for first-run recovery (or missing IndexedDB boards) and never overwrite
+  // surviving local chores, completions, or tablet schedules.
+  const [initialEnvelope] = useState<StoredEnvelope | null>(() => readStoredEnvelope(DEVICE_STORAGE_KEY));
+  const [state, setState] = useState<DeviceState | null>(() => (
+    initialEnvelope && !initialEnvelope.boardsInIndexedDb ? initialEnvelope.state : null
+  ));
+  const [hydratingFromIdb, setHydratingFromIdb] = useState(() => initialEnvelope?.boardsInIndexedDb === true);
+  const [idbRetryTick, setIdbRetryTick] = useState(0);
+  const [pendingBoardRecovery, setPendingBoardRecovery] = useState<{
+    baseState: DeviceState;
+    survivingBoards: Record<string, StoredBoardRecord>;
+  } | null>(null);
+  const clearPendingBoardRecovery = useCallback(() => setPendingBoardRecovery(null), []);
+
+  useEffect(() => {
+    if (!initialEnvelope?.boardsInIndexedDb || !hydratingFromIdb) return;
+    let cancelled = false;
+    let retryTimer: number | undefined;
+    void loadAllBoardsFromStore().then((loaded) => {
+      if (cancelled) return;
+      if (loaded === null) {
+        // A transient IndexedDB read error must not replace intact offline
+        // drawings with older Convex backups; retry reading IndexedDB.
+        retryTimer = window.setTimeout(() => setIdbRetryTick((tick) => tick + 1), 1_000);
+        return;
+      }
+      const expectedDates = new Set<string>([
+        ...initialEnvelope.storedBoardDates,
+        ...Object.keys(initialEnvelope.state.boardRevisions),
+      ]);
+      const missingAny = [...expectedDates].some((date) => !(date in loaded));
+      if (!missingAny) {
+        setState(mergeLoadedBoards(initialEnvelope.state, loaded));
+      } else {
+        // IndexedDB genuinely lost some or all boards while localStorage
+        // survived: recover only the missing boards from Convex while
+        // preserving local metadata and surviving boards.
+        setPendingBoardRecovery({
+          baseState: initialEnvelope.state,
+          survivingBoards: loaded,
+        });
+      }
+      setHydratingFromIdb(false);
+    });
+    return () => {
+      cancelled = true;
+      window.clearTimeout(retryTimer);
+    };
+  }, [hydratingFromIdb, idbRetryTick, initialEnvelope]);
+
+  const persistence = useDevicePersistence(state, initialEnvelope);
+  const backupStatus = useDeviceBackup(
+    state,
+    setState,
+    hydratingFromIdb,
+    pendingBoardRecovery,
+    clearPendingBoardRecovery,
+    persistence,
+  );
+  const { boards, chores, tablets } = useDeviceSlices(state, setState, persistence.stageBoardWrite);
   const todos = useCanonicalTodos(state);
   const calendar = useCalendarFeed();
   const news = useNewsFeed();
