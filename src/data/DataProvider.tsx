@@ -249,12 +249,14 @@ function nextTabletDueDate(tablet: TabletSchedule): string | undefined {
 type StoredDevicePayload = Partial<LocalState & Pick<DeviceState, "revision" | "tabletScheduleVersion" | "boardRevisions">> & {
   boardsInIndexedDb?: boolean;
   storedBoardDates?: string[];
+  partialInlineDates?: string[];
 };
 
 type StoredEnvelope = {
   state: DeviceState;
   boardsInIndexedDb: boolean;
   storedBoardDates: string[];
+  partialInlineDates: string[];
 };
 
 function readStoredEnvelope(key: string): StoredEnvelope | null {
@@ -265,10 +267,14 @@ function readStoredEnvelope(key: string): StoredEnvelope | null {
     const storedBoardDates = Array.isArray(parsed.storedBoardDates)
       ? parsed.storedBoardDates.filter((date): date is string => typeof date === "string")
       : [];
+    const partialInlineDates = Array.isArray(parsed.partialInlineDates)
+      ? parsed.partialInlineDates.filter((date): date is string => typeof date === "string")
+      : [];
     return {
       state: toDeviceState(parsed),
       boardsInIndexedDb: parsed.boardsInIndexedDb === true,
       storedBoardDates,
+      partialInlineDates,
     };
   } catch {
     return null;
@@ -282,6 +288,7 @@ type WriteDeviceOptions =
       durableBoardRevisions: Record<string, number>;
       storedBoardDates: string[];
       inlineBoards?: Record<string, Stroke[]>;
+      partialInlineDates?: string[];
     };
 
 function writeDeviceState(state: DeviceState, options: WriteDeviceOptions): boolean {
@@ -293,6 +300,9 @@ function writeDeviceState(state: DeviceState, options: WriteDeviceOptions): bool
           boardRevisions: options.durableBoardRevisions,
           boardsInIndexedDb: true,
           storedBoardDates: options.storedBoardDates,
+          ...(options.partialInlineDates && options.partialInlineDates.length > 0
+            ? { partialInlineDates: options.partialInlineDates }
+            : {}),
         }
       : { ...state, boardsInIndexedDb: false };
     window.localStorage.setItem(DEVICE_STORAGE_KEY, JSON.stringify(payload));
@@ -315,7 +325,7 @@ type PersistenceHandle = {
   persistNow: () => Promise<boolean>;
   markBoardsStoredInIdb: (boards: Record<string, Stroke[]>, boardRevisions: Record<string, number>) => void;
   markBoardsInlineFallback: () => void;
-  markIdbWritesSuspended: (preserveIdbPointer: boolean) => void;
+  markIdbWritesSuspended: (preserveIdbPointer: boolean, unreadDates?: Iterable<string>) => void;
 };
 
 // Persists whiteboards per date in IndexedDB (with each row's revision) and
@@ -339,6 +349,10 @@ function useDevicePersistence(
   const fallbackInlineBoards = useRef<Record<string, Stroke[]>>(
     initialEnvelope?.boardsInIndexedDb ? { ...initialEnvelope.state.boards } : {},
   );
+  // Dates whose base strokes could not be loaded from either IndexedDB or
+  // Convex (local-only mode after read exhaustion); edits on these dates are
+  // additive until merged with the unread IndexedDB row.
+  const unreadBoardDates = useRef(new Set<string>(initialEnvelope?.partialInlineDates ?? []));
   const boardsInIdb = useRef(initialEnvelope?.boardsInIndexedDb === true);
   const needsInitialMigration = useRef(initialEnvelope?.boardsInIndexedDb !== true);
   // Set when IndexedDB was unreadable at startup: probe IndexedDB before
@@ -391,6 +405,14 @@ function useDevicePersistence(
             if (loaded !== null) {
               idbWritesSuspended.current = false;
               recoveredOnResume = loaded;
+              if (!boardsInIdb.current) {
+                // Full recovery had kept every board inline; migrate all of
+                // them before switching localStorage to metadata-only mode.
+                needsInitialMigration.current = true;
+                for (const date of Object.keys(snapshot.boards)) {
+                  if (!dates.includes(date)) dates.push(date);
+                }
+              }
               for (const [date, record] of Object.entries(loaded)) {
                 durableBoardDates.current.add(date);
                 if (isValidRevision(record.revision)) {
@@ -427,8 +449,13 @@ function useDevicePersistence(
                 : boardRevision(snapshot, date);
               const unread = recoveredOnResume?.[date];
               if (unread) {
-                strokes = mergeStrokeLists(unread.strokes, strokes);
-                revision = Math.max(revision, (unread.revision ?? 0) + 1);
+                if (unreadBoardDates.current.has(date)) {
+                  strokes = mergeStrokeLists(unread.strokes, strokes);
+                  revision = Math.max(revision, (unread.revision ?? 0) + 1);
+                } else if ((unread.revision ?? 0) > revision) {
+                  strokes = boundBoardStrokes(unread.strokes);
+                  revision = unread.revision ?? revision;
+                }
               }
               return { date, strokes, revision };
             });
@@ -445,6 +472,7 @@ function useDevicePersistence(
                 durableBoardDates.current.add(entry.date);
                 durableBoardRevisions.current[entry.date] = preserved?.revision ?? entry.revision ?? 1;
                 delete fallbackInlineBoards.current[entry.date];
+                unreadBoardDates.current.delete(entry.date);
                 if (stagedBoards.current.get(entry.date) === entry.strokes) {
                   stagedBoards.current.delete(entry.date);
                 }
@@ -482,12 +510,16 @@ function useDevicePersistence(
           const inlineBoards = Object.keys(fallbackInlineBoards.current).length > 0
             ? { ...fallbackInlineBoards.current }
             : undefined;
+          const partialInlineDates = inlineBoards
+            ? Object.keys(inlineBoards).filter((date) => unreadBoardDates.current.has(date)).sort()
+            : undefined;
           const metaSaved = boardsInIdb.current
             ? writeDeviceState(snapshot, {
                 boardsInIndexedDb: true,
                 durableBoardRevisions: { ...durableBoardRevisions.current },
                 storedBoardDates: [...durableBoardDates.current].sort(),
                 inlineBoards,
+                partialInlineDates,
               })
             : writeDeviceState(snapshot, { boardsInIndexedDb: false });
           if (!metaSaved) allSaved = false;
@@ -564,12 +596,13 @@ function useDevicePersistence(
     durableBoardRevisions.current = {};
   }, []);
 
-  const markIdbWritesSuspended = useCallback((preserveIdbPointer: boolean) => {
+  const markIdbWritesSuspended = useCallback((preserveIdbPointer: boolean, unreadDates: Iterable<string> = []) => {
     idbWritesSuspended.current = true;
     boardsInIdb.current = preserveIdbPointer;
     needsInitialMigration.current = false;
     dirtyBoards.current.clear();
     stagedBoards.current.clear();
+    unreadBoardDates.current = new Set(unreadDates);
   }, []);
 
   return useMemo(
@@ -813,7 +846,11 @@ function DataContexts({ boards, chores, tablets, todos, calendar, news, status, 
 const LOCAL_STATUS: DeviceStatus = { isReady: true, backupStatus: { state: "local" }, mode: "local" };
 const PREVIEW_NEWS: NewsData = { newsHeadlines: PREVIEW_HEADLINES };
 
-function mergeLoadedBoards(baseState: DeviceState, loaded: Record<string, StoredBoardRecord>): DeviceState {
+function mergeLoadedBoards(
+  baseState: DeviceState,
+  loaded: Record<string, StoredBoardRecord>,
+  partialInlineDates: ReadonlySet<string> = new Set(),
+): DeviceState {
   const boards: Record<string, Stroke[]> = {};
   const boardRevisions: Record<string, number> = { ...baseState.boardRevisions };
   let revision = baseState.revision;
@@ -826,15 +863,19 @@ function mergeLoadedBoards(baseState: DeviceState, loaded: Record<string, Stored
     }
   }
   // Preserve any fallback inline boards saved while IndexedDB was unreadable
-  // when they are absent from IndexedDB or carry a newer revision.
+  // when they are absent from IndexedDB or carry a newer revision. Only union
+  // strokes for dates edited while their original drawing was unread, so
+  // clears and erases on loaded boards are never resurrected.
   for (const [date, inlineStrokes] of Object.entries(baseState.boards)) {
     const idbRecord = loaded[date];
     const inlineRev = baseState.boardRevisions[date] ?? 0;
     const idbRev = idbRecord?.revision ?? 0;
     if (!idbRecord) {
       boards[date] = inlineStrokes;
-    } else if (inlineRev > idbRev) {
+    } else if (partialInlineDates.has(date)) {
       boards[date] = mergeStrokeLists(idbRecord.strokes, inlineStrokes);
+    } else if (inlineRev > idbRev) {
+      boards[date] = inlineStrokes;
     }
   }
   return { ...baseState, boards, boardRevisions, revision };
@@ -862,14 +903,18 @@ function LocalDataProvider({ children }: PropsWithChildren) {
       if (loaded === null) {
         if (!isBoardStoreAvailable() || idbRetryTick >= MAX_IDB_READ_RETRIES) {
           // Do not overwrite unread IndexedDB drawings if the store recovers later.
-          persistence.markIdbWritesSuspended(true);
+          const unreadDates = new Set([
+            ...initialEnvelope.storedBoardDates,
+            ...Object.keys(initialEnvelope.state.boardRevisions),
+          ]);
+          persistence.markIdbWritesSuspended(true, unreadDates);
           setState(initialEnvelope.state);
           return;
         }
         retryTimer = window.setTimeout(() => setIdbRetryTick((tick) => tick + 1), 1_000);
         return;
       }
-      setState(mergeLoadedBoards(initialEnvelope.state, loaded));
+      setState(mergeLoadedBoards(initialEnvelope.state, loaded, new Set(initialEnvelope.partialInlineDates)));
     });
     return () => {
       cancelled = true;
@@ -1530,7 +1575,7 @@ function LocalFirstBackupProvider({ children }: PropsWithChildren) {
       );
       if (!missingAny) {
         setPendingBoardRecovery(null);
-        setState(mergeLoadedBoards(initialEnvelope.state, loaded));
+        setState(mergeLoadedBoards(initialEnvelope.state, loaded, new Set(initialEnvelope.partialInlineDates)));
       } else {
         // IndexedDB genuinely lost some or all boards while localStorage
         // survived: recover only the missing boards from Convex while
