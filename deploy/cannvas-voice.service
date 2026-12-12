@@ -11,9 +11,12 @@ Restart=always
 RestartSec=5
 # Listening must not make the touchscreen stutter.
 Nice=5
-# Parakeet alone peaked at 859 MiB in the Pi bake-off. Budget another 600 MiB
-# for openWakeWord, Silero, Piper and audio, plus headroom for inference peaks.
-MemoryMax=2G
+IOSchedulingClass=idle
+# Parakeet alone peaked at 859 MiB in the Pi bake-off. With memory cgroups
+# enabled, cgroup memory.current also counts ~840 MiB of ONNX file page cache
+# beside ~1.2 GiB of process memory, so cap at 2300 MiB for inference headroom.
+MemoryMax=2300M
+MemorySwapMax=0
 
 [Install]
 WantedBy=default.target

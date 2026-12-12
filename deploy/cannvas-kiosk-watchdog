@@ -6,60 +6,129 @@ set -eu
 # boot clock keeps NTP jumps after boot from looking like a frozen page.
 heartbeat=${CANNVAS_HEARTBEAT_PATH:-/run/cannvas/heartbeat}
 stale_after=${CANNVAS_HEARTBEAT_STALE:-180}
-state="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cannvas-kiosk-watchdog"
+startup_grace=${CANNVAS_HEARTBEAT_STARTUP_GRACE:-45}
+max_restarts=${CANNVAS_WATCHDOG_MAX_RESTARTS:-2}
+uptime_path=${CANNVAS_UPTIME_PATH:-/proc/uptime}
+proc_root=${CANNVAS_PROC_ROOT:-/proc}
+systemctl_cmd=${CANNVAS_SYSTEMCTL:-/usr/bin/systemctl}
+curl_cmd=${CANNVAS_CURL:-/usr/bin/curl}
+python_cmd=${CANNVAS_PYTHON:-/usr/bin/python3}
+state=${CANNVAS_WATCHDOG_STATE:-"${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/cannvas-kiosk-watchdog"}
+launched_file=${CANNVAS_KIOSK_LAUNCHED:-"$(dirname "$state")/cannvas-kiosk-launched"}
 
-if [ -r "$heartbeat" ]; then
-  last=$(cut -d. -f1 "$heartbeat")
-  now=$(cut -d. -f1 /proc/uptime)
-  age=$((now - last))
-  if [ "$age" -le "$stale_after" ]; then
-    rm -f "$state"
-    exit 0
+is_uint() {
+  case "$1" in
+    ''|*[!0-9]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+read_uint_file() {
+  [ -r "$1" ] || return 1
+  value=$(cut -d. -f1 "$1" 2>/dev/null || true)
+  is_uint "$value" || return 1
+  printf '%s\n' "$value"
+}
+
+now=$(read_uint_file "$uptime_path") || exit 0
+launched=$(read_uint_file "$launched_file" || true)
+last=$(read_uint_file "$heartbeat" || true)
+
+pending_first_ping=0
+if [ -n "$last" ]; then
+  if [ -n "$launched" ] && [ "$last" -le "$launched" ]; then
+    # This launch of Chromium has not sent a heartbeat yet (<= also covers a
+    # rounded heartbeat at 99.8 vs a truncated launch time at 100.2). Apply the
+    # shorter startup grace so a blank window after a restart recovers promptly.
+    pending_first_ping=1
+    silence=$last
+    reason="has not pinged since launch"
+  else
+    age=$((now - last))
+    if [ "$age" -le "$stale_after" ]; then
+      rm -f "$state"
+      exit 0
+    fi
+    silence=$last
+    reason="has not pinged for ${age}s"
   fi
-  silence=$last
-  reason="has not pinged for ${age}s"
 else
-  # No ping since boot. On 12 and 13 Nov 2026 Chromium's network service
-  # crashed a second after the kiosk opened the page, which left a blank white
-  # window that never loaded the app, so it never pinged. Treat that like any
-  # other silence, but only once Chromium itself is running (the kiosk script
-  # waits for the TV and the server first) and has had the grace period.
+  # No valid ping since boot. When Chromium's network service crashes right
+  # after opening the page, the window stays blank white and never pings.
+  # Recover once Chromium has had the startup grace period.
+  pending_first_ping=1
   silence=never
   reason="has never pinged since boot"
 fi
 
 # If the web server itself is down, a new Chromium would not help.
-/usr/bin/curl --fail --silent --output /dev/null --max-time 5 http://127.0.0.1:4173/ || exit 0
+"$curl_cmd" --fail --silent --output /dev/null --max-time 5 http://127.0.0.1:4173/ || exit 0
 
 # Leave a kiosk that is stopped (systemd restarts it) or still starting alone.
-[ "$(/usr/bin/systemctl --user is-active cannvas-kiosk.service)" = active ] || exit 0
+[ "$("$systemctl_cmd" --user is-active cannvas-kiosk.service)" = active ] || exit 0
 # systemd records this on CLOCK_MONOTONIC, so compare it with that clock.
-started=$(/usr/bin/systemctl --user show cannvas-kiosk.service -p ActiveEnterTimestampMonotonic --value)
-monotonic=$(/usr/bin/python3 -c 'import time; print(int(time.clock_gettime(time.CLOCK_MONOTONIC)))')
-if [ $((monotonic - started / 1000000)) -le "$stale_after" ]; then
+started=$("$systemctl_cmd" --user show cannvas-kiosk.service -p ActiveEnterTimestampMonotonic --value)
+is_uint "$started" || exit 0
+if [ -n "${CANNVAS_MONOTONIC_NOW:-}" ]; then
+  monotonic=$CANNVAS_MONOTONIC_NOW
+else
+  monotonic=$("$python_cmd" -c 'import time; print(int(time.clock_gettime(time.CLOCK_MONOTONIC)))')
+fi
+is_uint "$monotonic" || exit 0
+
+grace=$stale_after
+if [ "$pending_first_ping" = 1 ]; then
+  grace=$startup_grace
+fi
+if [ $((monotonic - started / 1000000)) -le "$grace" ]; then
   exit 0
 fi
-if [ "$silence" = never ]; then
+
+if [ "$pending_first_ping" = 1 ]; then
   # cannvas-kiosk execs Chromium, so the main PID only becomes chromium once
   # its waits for the TV and the server are over. It notes the boot-clock
   # second just before that exec; time the grace from there.
-  pid=$(/usr/bin/systemctl --user show cannvas-kiosk.service -p MainPID --value)
-  [ "$(cat "/proc/$pid/comm" 2>/dev/null)" = chromium ] || exit 0
-  launched_file="$(dirname "$state")/cannvas-kiosk-launched"
-  [ -r "$launched_file" ] || exit 0
-  now=$(cut -d. -f1 /proc/uptime)
-  [ $((now - $(cut -d. -f1 "$launched_file"))) -gt "$stale_after" ] || exit 0
+  pid=$("$systemctl_cmd" --user show cannvas-kiosk.service -p MainPID --value)
+  is_uint "$pid" || exit 0
+  [ "$(cat "$proc_root/$pid/comm" 2>/dev/null)" = chromium ] || exit 0
+  [ -n "$launched" ] || exit 0
+  [ $((now - launched)) -gt "$startup_grace" ] || exit 0
 fi
 
-# Restart once per silence. If the page never pings again after a restart,
-# the problem is not Chromium, and looping would only hide it.
-if [ -r "$state" ] && [ "$(cat "$state")" = "$silence" ]; then
+# A fresh ping may have arrived while curl checked the local server above.
+latest=$(read_uint_file "$heartbeat" || true)
+if [ -n "$latest" ] && [ "$latest" != "$last" ]; then
+  if [ -z "$launched" ] || [ "$latest" -gt "$launched" ]; then
+    rm -f "$state"
+    exit 0
+  fi
+fi
+
+# Retry up to max_restarts times per silence. A second try covers an unlucky
+# startup while still stopping a broken page from looping forever.
+attempts=0
+if [ -r "$state" ]; then
+  recorded=$(cat "$state" 2>/dev/null || true)
+  case "$recorded" in
+    "${silence}:"*)
+      count=${recorded#"${silence}:"}
+      if is_uint "$count"; then
+        attempts=$count
+      fi
+      ;;
+    "$silence")
+      attempts=1
+      ;;
+  esac
+fi
+if [ "$attempts" -ge "$max_restarts" ]; then
   exit 0
 fi
+
 # <4> marks the line as a warning so it passes the unit's LogLevelMax.
 echo "<4>Cannvas page ${reason}; restarting the kiosk"
 # Record the silence only once the restart is queued, so a failed request is
 # retried. --no-block returns once queued: a slow Chromium stop could outlast
 # this unit's 30 s timeout, kill us before the record, and repeat the restart.
-/usr/bin/systemctl --user --no-block restart cannvas-kiosk.service
-echo "$silence" >"$state"
+"$systemctl_cmd" --user --no-block restart cannvas-kiosk.service
+echo "${silence}:$((attempts + 1))" >"$state"

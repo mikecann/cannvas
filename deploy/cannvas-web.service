@@ -43,6 +43,7 @@ MemoryDenyWriteExecute=true
 SystemCallArchitectures=native
 CapabilityBoundingSet=
 MemoryMax=256M
+MemorySwapMax=0
 TasksMax=256
 
 [Install]
