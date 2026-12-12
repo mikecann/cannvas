@@ -361,7 +361,13 @@ function useDevicePersistence(
 
           const dates = [...dirtyBoards.current];
           let idbFailed = false;
-          if (!idbWritesSuspended.current && isBoardStoreAvailable() && (dates.length > 0 || needsInitialMigration.current)) {
+          if (idbWritesSuspended.current && boardsInIdb.current && dates.length > 0) {
+            // Board edits cannot be persisted locally while IndexedDB writes
+            // are suspended and localStorage holds only metadata, so report
+            // not-durable to keep Convex from advancing past unread IDB rows.
+            idbFailed = true;
+            allSaved = false;
+          } else if (!idbWritesSuspended.current && isBoardStoreAvailable() && (dates.length > 0 || needsInitialMigration.current)) {
             dirtyBoards.current.clear();
             const entries: StoredBoardRecord[] = dates.map((date) => {
               const staged = stagedBoards.current.get(date);
@@ -936,7 +942,7 @@ async function recoverMissingBoards(
     const inlineBoards = (backup?.state as Partial<LocalState> | undefined)?.boards;
     if (inlineBoards) {
       for (const [date, strokes] of Object.entries(inlineBoards)) {
-        if (expectedDates.has(date) && !(date in mergedBoards)) mergedBoards[date] = strokes;
+        if (!(date in mergedBoards)) mergedBoards[date] = strokes;
       }
     }
     if (hasMissing()) {
