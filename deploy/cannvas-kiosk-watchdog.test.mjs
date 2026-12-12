@@ -61,6 +61,9 @@ esac
       encoding: "utf8",
       env: {
         ...process.env,
+        CANNVAS_HEARTBEAT_STALE: "180",
+        CANNVAS_HEARTBEAT_STARTUP_GRACE: "45",
+        CANNVAS_WATCHDOG_MAX_RESTARTS: "2",
         CANNVAS_HEARTBEAT_PATH: heartbeatPath,
         CANNVAS_UPTIME_PATH: uptimePath,
         CANNVAS_PROC_ROOT: proc,
