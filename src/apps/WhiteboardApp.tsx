@@ -20,6 +20,7 @@ import { useBoards } from "../data/DataProvider";
 import type { Point, Stroke } from "../data/types";
 import { addDays, dateKey, fromDateKey, longDate } from "../lib/dates";
 import { drawStroke, paintScaled } from "../lib/drawing";
+import { appendStrokePoint, boundBoardStrokes, compactStroke, roundPoint } from "../lib/strokes";
 
 const COLORS = ["#20252b", "#f05b52", "#f5a623", "#168b70", "#3478d4", "#894fc7"];
 const STICKERS = ["⭐", "❤️", "😊", "🌈", "🦖", "🚀", "⚽", "🐾"];
@@ -46,14 +47,38 @@ export function WhiteboardApp() {
   const activeStrokes = useRef(new Map<number, Stroke>());
   const drawnPoints = useRef(new Map<number, number>());
   const activeErasers = useRef(new Set<number>());
+  const eraseDirty = useRef(false);
   const frame = useRef<number | undefined>(undefined);
+  const eraseFrame = useRef<number | undefined>(undefined);
   const strokesRef = useRef(strokes);
+  const selectedDateRef = useRef(selectedDate);
   const getBoardRef = useRef(getBoard);
+  const saveBoardRef = useRef(saveBoard);
   getBoardRef.current = getBoard;
+  useLayoutEffect(() => {
+    saveBoardRef.current = saveBoard;
+  }, [saveBoard]);
 
   // Only a new date loads a board. The provider rebuilds getBoard on every
   // save, so depending on it would wipe the redo stack straight after undo.
   useEffect(() => {
+    const previousDate = selectedDateRef.current;
+    if (eraseDirty.current && previousDate !== selectedDate) {
+      eraseDirty.current = false;
+      void saveBoardRef.current(previousDate, strokesRef.current);
+    }
+    selectedDateRef.current = selectedDate;
+    activeStrokes.current.clear();
+    drawnPoints.current.clear();
+    activeErasers.current.clear();
+    if (frame.current !== undefined) {
+      window.cancelAnimationFrame(frame.current);
+      frame.current = undefined;
+    }
+    if (eraseFrame.current !== undefined) {
+      window.cancelAnimationFrame(eraseFrame.current);
+      eraseFrame.current = undefined;
+    }
     const next = getBoardRef.current(selectedDate);
     setStrokes(next);
     strokesRef.current = next;
@@ -132,8 +157,24 @@ export function WhiteboardApp() {
     return () => observer.disconnect();
   }, [resize]);
 
-  useEffect(() => () => {
-    if (frame.current !== undefined) window.cancelAnimationFrame(frame.current);
+  useEffect(() => {
+    const flushPendingErase = () => {
+      if (!eraseDirty.current) return;
+      eraseDirty.current = false;
+      void saveBoardRef.current(selectedDateRef.current, strokesRef.current);
+    };
+    window.addEventListener("pagehide", flushPendingErase, true);
+    return () => {
+      window.removeEventListener("pagehide", flushPendingErase, true);
+      if (frame.current !== undefined) window.cancelAnimationFrame(frame.current);
+      if (eraseFrame.current !== undefined) window.cancelAnimationFrame(eraseFrame.current);
+      flushPendingErase();
+      if (layerRef.current) {
+        layerRef.current.width = 0;
+        layerRef.current.height = 0;
+        layerRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
@@ -158,11 +199,17 @@ export function WhiteboardApp() {
         kind: "sticker",
         color,
         width: 72,
-        points: [point],
+        points: [roundPoint(point)],
         sticker,
       };
-      const next = [...strokesRef.current, stamp];
-      commitStroke(stamp, next, true);
+      const appended = [...strokesRef.current, stamp];
+      const next = boundBoardStrokes(appended);
+      if (next === appended) {
+        commitStroke(stamp, next, true);
+      } else {
+        strokesRef.current = next;
+        setStrokes(next);
+      }
       setRedoStack([]);
       void saveBoard(selectedDate, next);
       return;
@@ -177,7 +224,7 @@ export function WhiteboardApp() {
       kind: "stroke",
       color,
       width: lineWidth,
-      points: [point],
+      points: [roundPoint(point)],
     });
     drawnPoints.current.set(contactId, 0);
     setRedoStack([]);
@@ -191,7 +238,18 @@ export function WhiteboardApp() {
     }
     const stroke = activeStrokes.current.get(contactId);
     if (!stroke) return;
-    stroke.points.push(point);
+    const outcome = appendStrokePoint(stroke, point);
+    if (outcome === "ignored") return;
+    if (outcome === "compacted") {
+      // Repaint the board and active strokes from scratch so the thinned
+      // polyline on screen matches what will be saved and replayed.
+      if (frame.current !== undefined) {
+        window.cancelAnimationFrame(frame.current);
+        frame.current = undefined;
+      }
+      redraw();
+      return;
+    }
     scheduleLiveDraw();
   };
 
@@ -204,16 +262,40 @@ export function WhiteboardApp() {
     continueContact(event.pointerId, pointFromClient(event.clientX, event.clientY));
   };
 
+  const commitPendingErase = () => {
+    if (eraseFrame.current !== undefined) {
+      window.cancelAnimationFrame(eraseFrame.current);
+      eraseFrame.current = undefined;
+    }
+    if (!eraseDirty.current) return false;
+    eraseDirty.current = false;
+    setStrokes(strokesRef.current);
+    setRedoStack([]);
+    return true;
+  };
+
   const finishDrawing = async (pointerId: number) => {
-    if (activeErasers.current.delete(pointerId)) return;
+    if (activeErasers.current.delete(pointerId)) {
+      if (activeErasers.current.size === 0 && commitPendingErase()) {
+        await saveBoard(selectedDate, strokesRef.current);
+      }
+      return;
+    }
     const stroke = activeStrokes.current.get(pointerId);
     if (!stroke) return;
     // Put the last few points on screen before the stroke leaves the live set.
     drawLiveStrokes();
     activeStrokes.current.delete(pointerId);
     drawnPoints.current.delete(pointerId);
-    const next = [...strokesRef.current, stroke];
-    commitStroke(stroke, next, false);
+    const finished = compactStroke(stroke);
+    const appended = [...strokesRef.current, finished];
+    const next = boundBoardStrokes(appended);
+    if (next === appended) {
+      commitStroke(finished, next, false);
+    } else {
+      strokesRef.current = next;
+      setStrokes(next);
+    }
     await saveBoard(selectedDate, next);
   };
 
@@ -229,30 +311,57 @@ export function WhiteboardApp() {
     const next = strokesRef.current.filter((stroke) => !stroke.points.some(isNear));
     if (next.length === strokesRef.current.length) return;
     strokesRef.current = next;
-    setStrokes(next);
-    setRedoStack([]);
-    void saveBoard(selectedDate, next);
+    eraseDirty.current = true;
+    eraseFrame.current ??= window.requestAnimationFrame(() => {
+      eraseFrame.current = undefined;
+      redraw();
+    });
   };
 
   const undo = async () => {
-    const removed = strokes.at(-1);
-    if (!removed) return;
-    const next = strokes.slice(0, -1);
-    setRedoStack((current) => [...current, removed]);
+    activeErasers.current.clear();
+    const erased = commitPendingErase();
+    const current = strokesRef.current;
+    const removed = current.at(-1);
+    if (!removed) {
+      if (erased) await saveBoard(selectedDate, current);
+      return;
+    }
+    const next = current.slice(0, -1);
+    strokesRef.current = next;
+    setRedoStack((stack) => [...stack, removed]);
     setStrokes(next);
     await saveBoard(selectedDate, next);
   };
 
   const redo = async () => {
+    activeErasers.current.clear();
+    const erased = commitPendingErase();
+    if (erased) {
+      // Erasing invalidates redo history; persist the erase and do not restore
+      // from the pre-erase redo stack.
+      await saveBoard(selectedDate, strokesRef.current);
+      return;
+    }
     const restored = redoStack.at(-1);
     if (!restored) return;
-    const next = [...strokes, restored];
-    setRedoStack((current) => current.slice(0, -1));
+    const next = boundBoardStrokes([...strokesRef.current, restored]);
+    strokesRef.current = next;
+    setRedoStack((stack) => stack.slice(0, -1));
     setStrokes(next);
     await saveBoard(selectedDate, next);
   };
 
   const clear = async () => {
+    activeErasers.current.clear();
+    activeStrokes.current.clear();
+    drawnPoints.current.clear();
+    eraseDirty.current = false;
+    if (eraseFrame.current !== undefined) {
+      window.cancelAnimationFrame(eraseFrame.current);
+      eraseFrame.current = undefined;
+    }
+    strokesRef.current = [];
     setStrokes([]);
     setRedoStack([]);
     setConfirmClear(false);
