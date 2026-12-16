@@ -142,11 +142,9 @@ template:
   #
   # The state is the last day counted. Just after midnight, after a restart or
   # when new weather arrives, it counts every finished day since, from the
-  # saved daily weather, so a day missed while Home Assistant was down still
-  # counts. A day only counts from weather fetched after it ended (before
-  # that it's a forecast), and only with both numbers there; it stops at the
-  # first day it can't count and tries again with the next fetch. The state and
-  # the attribute work out the same days the same way, so they never disagree.
+  # saved daily weather. Keep the runs since the last complete day until
+  # its weather arrives. This lets an evening run replace the water lost
+  # earlier that day, even when the first fetch after midnight is late.
   # A new sensor starts 4 days back, as if fully watered then.
   #
   # The crop factors and sprinkler rates are estimates. To measure a zone's
@@ -165,8 +163,17 @@ template:
         at: "00:10:00"
       - trigger: state
         entity_id: sensor.retic_weather
-      - trigger: event
-        event_type: retic_zone_watered
+      # Measure every observed open interval, including a manual start on
+      # the WX8, Stop, or a queue taking over. A disconnect ends the known
+      # interval. Never assume water was flowing while the valve was offline.
+      - trigger: state
+        entity_id:
+          - valve.retic_back_grass_right
+          - valve.retic_back_grass_left
+          - valve.retic_back_flower_beds
+          - valve.retic_front_garden_beds
+          - valve.retic_front_grass
+        from: "open"
         id: watered
       # Greener or Saver chosen.
       - trigger: state
@@ -204,68 +211,80 @@ template:
           }}) %}
         {% endfor %}
         {{ ns.out }}
+      # The WX8 briefly echoes open/closed on commands. Use the chart's
+      # 20-second minimum and round to tenths of a minute, capped at its
+      # 16-minute shutoff. Script completion mustn't credit the run again.
+      runs: >-
+        {% set prior = state_attr('sensor.retic_dryness', 'pending') or [] %}
+        {% set cutoff = (now().date() - timedelta(days=14)).isoformat() %}
+        {% set saved = prior | selectattr('day', 'ge', cutoff) | list %}
+        {% if trigger.id == 'watered' %}
+          {% set end = as_local(trigger.to_state.last_changed) if trigger.to_state is not none else now() %}
+          {% set seconds = (end - trigger.from_state.last_changed).total_seconds() %}
+          {% if seconds >= 20 %}
+            {{ saved + [{'zone': trigger.entity_id, 'day': end.date().isoformat(),
+                         'minutes': ([seconds / 60, 16] | min) | round(1),
+                         'elapsed': [[(end.hour + end.minute / 60 - 6) / 12, 0] | max, 1] | min}] }}
+          {% else %}{{ saved }}{% endif %}
+        {% else %}{{ saved }}{% endif %}
+      # Settle each day once using the actual weather. Assume evaporation
+      # builds from 6am to 6pm. Don't let a morning surplus pay for the
+      # whole afternoon, or carry unused water over to another day.
+      balance: >-
+        {% set previous = states('sensor.retic_dryness') %}
+        {% set old = previous if previous is match('[0-9]{4}-[0-9]{2}-[0-9]{2}$') else (now().date() - timedelta(days=5)).isoformat() %}
+        {% set before = state_attr('sensor.retic_dryness', 'opening') or state_attr('sensor.retic_dryness', 'short') or {} %}
+        {% set w = states.sensor.retic_weather %}
+        {% set daily = w.attributes.daily if w is not none and w.attributes.daily is mapping else none %}
+        {% set fetched = as_datetime(w.state, none) if w is not none else none %}
+        {% set until = [as_local(fetched).date(), now().date()] | min if fetched is not none else none %}
+        {% set ns = namespace(through=old, days=[], opening={}, short={}, credit={}) %}
+        {% if daily is mapping and fetched is not none %}
+          {% for day in daily.time if day > old and day < until.isoformat() %}
+            {% set i = daily.time.index(day) %}
+            {% if daily.et0_fao_evapotranspiration[i] is not number or daily.precipitation_sum[i] is not number %}{% break %}{% endif %}
+            {% set ns.days = ns.days + [i] %}
+            {% set ns.through = day %}
+          {% endfor %}
+        {% endif %}
+        {% set pending = runs | selectattr('day', 'gt', ns.through) | list %}
+        {% set today = now().date().isoformat() %}
+        {% for zone, config in setup.items() %}
+          {% set mm = namespace(value=before.get(zone, 0) | float(0), extra=0) %}
+          {% set local_runs = runs | selectattr('zone', 'eq', zone) | list %}
+          {% for i in ns.days %}
+            {% set loss = daily.et0_fao_evapotranspiration[i] * config.crop %}
+            {% for run in local_runs if run.day == daily.time[i] %}
+              {% set mm.value = [mm.value - run.minutes * config.rate, -loss * run.elapsed] | max %}
+            {% endfor %}
+            {% set mm.value = ([[mm.value + loss - daily.precipitation_sum[i], 0] | max, most_mm] | min) | round(1) %}
+          {% endfor %}
+          {% set ns.opening = dict(ns.opening, **{zone: mm.value}) %}
+          {% for run in pending if run.zone == zone %}
+            {% set mm.value = mm.value - run.minutes * config.rate %}
+            {% if run.day == today and mm.value < 0 %}
+              {% set i = daily.time.index(today) if daily is mapping and today in daily.time else -1 %}
+              {% set et = daily.et0_fao_evapotranspiration[i] if i >= 0 else none %}
+              {% set mm.extra = [mm.extra - mm.value, (et if et is number else 5) * config.crop * run.elapsed] | min %}
+            {% endif %}
+            {% set mm.value = [mm.value, 0] | max %}
+          {% endfor %}
+          {% set ns.short = dict(ns.short, **{zone: mm.value | round(1)}) %}
+          {% set ns.credit = dict(ns.credit, **{zone: mm.extra | round(1)}) %}
+        {% endfor %}
+        {{ {'through': ns.through, 'opening': ns.opening, 'pending': pending, 'short': ns.short, 'credit': ns.credit} }}
     sensor:
       - name: Retic dryness
         unique_id: retic_dryness
         icon: mdi:water-percent
-        # The last day counted, like 2026-11-19.
-        state: >
-          {% set w = states.sensor.retic_weather %}
-          {% set daily = w.attributes.daily if w is not none and w.attributes.daily is mapping else none %}
-          {% set fetched = as_datetime(w.state, none) if w is not none else none %}
-          {% set fetched_day = as_local(fetched).date().isoformat() if fetched is not none else '' %}
-          {% set yesterday = (now().date() - timedelta(days=1)).isoformat() %}
-          {% set old = this.state if this.state is match('[0-9]{4}-[0-9]{2}-[0-9]{2}$') else (now().date() - timedelta(days=5)).isoformat() %}
-          {% set ns = namespace(through=old, ok=true, days=[]) %}
-          {% if daily is mapping %}
-            {% for day in daily.time if day > old and day <= yesterday and day < fetched_day %}
-              {% set i = daily.time.index(day) %}
-              {% if ns.ok and daily.et0_fao_evapotranspiration[i] is number and daily.precipitation_sum[i] is number %}
-                {% set ns.days = ns.days + [i] %}
-                {% set ns.through = day %}
-              {% else %}
-                {% set ns.ok = false %}
-              {% endif %}
-            {% endfor %}
-          {% endif %}
-          {{ ns.through }}
+        state: "{{ balance.through }}"
         attributes:
           setup: "{{ setup }}"
           level: "{{ level }}"
-          # Each zone's mm short.
-          short: >
-            {% set w = states.sensor.retic_weather %}
-            {% set daily = w.attributes.daily if w is not none and w.attributes.daily is mapping else none %}
-            {% set fetched = as_datetime(w.state, none) if w is not none else none %}
-            {% set fetched_day = as_local(fetched).date().isoformat() if fetched is not none else '' %}
-            {% set yesterday = (now().date() - timedelta(days=1)).isoformat() %}
-            {% set old = this.state if this.state is match('[0-9]{4}-[0-9]{2}-[0-9]{2}$') else (now().date() - timedelta(days=5)).isoformat() %}
-            {% set ns = namespace(through=old, ok=true, days=[]) %}
-            {% if daily is mapping %}
-              {% for day in daily.time if day > old and day <= yesterday and day < fetched_day %}
-                {% set i = daily.time.index(day) %}
-                {% if ns.ok and daily.et0_fao_evapotranspiration[i] is number and daily.precipitation_sum[i] is number %}
-                  {% set ns.days = ns.days + [i] %}
-                  {% set ns.through = day %}
-                {% else %}
-                  {% set ns.ok = false %}
-                {% endif %}
-              {% endfor %}
-            {% endif %}
-            {% set before = this.attributes.short if this.attributes.short is defined and this.attributes.short is mapping else {} %}
-            {% set out = namespace(zones={}) %}
-            {% for zone, zone_setup in setup.items() %}
-              {% set mm = namespace(value=before[zone] | default(0) | float(0)) %}
-              {% for i in ns.days %}
-                {% set lost = daily.et0_fao_evapotranspiration[i] * zone_setup.crop %}
-                {% set mm.value = [[mm.value + lost - daily.precipitation_sum[i], 0] | max, most_mm] | min %}
-              {% endfor %}
-              {% if trigger.id == 'watered' and trigger.event.data.zone == zone %}
-                {% set mm.value = [mm.value - (trigger.event.data.minutes | float(0)) * zone_setup.rate, 0] | max %}
-              {% endif %}
-              {% set out.zones = dict(out.zones, **{zone: mm.value | round(1)}) %}
-            {% endfor %}
-            {{ out.zones }}
+          opening: "{{ balance.opening }}"
+          pending: "{{ balance.pending }}"
+          short: "{{ balance.short }}"
+          credit: "{{ balance.credit }}"
 
   - triggers:
       - trigger: homeassistant
@@ -348,9 +367,17 @@ template:
           {% set setup = state_attr('sensor.retic_dryness', 'setup') %}
           {% set daily = state_attr('sensor.retic_weather', 'daily') %}
           {% set hourly = state_attr('sensor.retic_weather', 'hourly') %}
+          {% set credit = state_attr('sensor.retic_dryness', 'credit') or {} %}
           {% set ns = namespace(next=none, mm={}, sum=0, n=0, rain_today=0) %}
           {% if short is mapping and setup is mapping and daily is mapping %}
             {% set today = now().date().isoformat() %}
+            {# If yesterday's totals are late, keep today's check so the
+               schedule can refresh the weather before making its decision. #}
+            {% set yesterday = (now().date() - timedelta(days=1)).isoformat() %}
+            {% set check = today_at(start) %}
+            {% if states('sensor.retic_dryness') < yesterday and check + timedelta(minutes=5) > now() and check.month not in off_months %}
+              {% set ns.next = check %}
+            {% endif %}
             {% set week_ago = (now().date() - timedelta(days=7)).isoformat() %}
             {% for day in daily.time if day >= week_ago and day < today %}
               {% set et = daily.et0_fao_evapotranspiration[daily.time.index(day)] %}
@@ -365,7 +392,7 @@ template:
               {% endfor %}
             {% endif %}
             {% for zone in zones if zone.entity in short and zone.entity in setup %}
-              {% set ns.mm = dict(ns.mm, **{zone.entity: [short[zone.entity] - ns.rain_today, 0] | max}) %}
+              {% set ns.mm = dict(ns.mm, **{zone.entity: ([short[zone.entity] - ns.rain_today, 0] | max) - credit.get(zone.entity, 0)}) %}
             {% endfor %}
             {% for day in range(0, 8) %}
               {% set at = today_at(start) + timedelta(days=day) %}
@@ -375,7 +402,7 @@ template:
               {% set rain = daily.precipitation_sum[i] if i >= 0 and daily.precipitation_sum[i] is number else 0 %}
               {% set rain = [rain - ns.rain_today, 0] | max if day == 0 else rain %}
               {% if ns.next is none and at + timedelta(minutes=5) > now() and at.month not in off_months %}
-                {% for zone, mm in ns.mm.items() if mm + et * setup[zone].crop >= setup[zone].trigger %}
+                {% for zone, mm in ns.mm.items() if mm > 2 * setup[zone].rate and mm + et * setup[zone].crop >= setup[zone].trigger %}
                   {% set ns.next = at %}
                 {% endfor %}
               {% endif %}
@@ -498,22 +525,9 @@ script:
           timestamp: "{{ now().timestamp() + run_minutes * 60 }}"
       - delay:
           minutes: "{{ run_minutes }}"
-      # A WX8 with its dial off RUN takes the open but never opens the valve.
-      - variables:
-          watered: "{{ states(zone) in ['open', 'opening'] }}"
       - action: valve.close_valve
         target:
           entity_id: "{{ zone }}"
-      # For sensor.retic_dryness. A run cut short doesn't count, so the zone
-      # looks drier than it is and gets a little more next time.
-      - if:
-          - condition: template
-            value_template: "{{ watered }}"
-        then:
-          - event: retic_zone_watered
-            event_data:
-              zone: "{{ zone }}"
-              minutes: "{{ run_minutes }}"
 
   retic_queue:
     alias: Retic queue
@@ -637,15 +651,24 @@ script:
           plan: "{{ zones if zones is defined and zones is not string and zones is iterable else (state_attr('sensor.retic_next_run', 'zones') or []) }}"
           planned: "{{ plan | map(attribute='minutes') | map('int', 0) | sum }}"
           logged: "{{ started is defined and started is string and started != '' }}"
-      # The schedule takes over from zones queued by hand, the way a run by
-      # hand takes over from the schedule. Both running would fight over
-      # retic_run_zone.
-      - action: script.retic_queue
-        data:
-          action: stop
-      - action: script.turn_off
-        target:
-          entity_id: script.retic_run_queue
+      # A manual add can arrive while Auto is deciding. Never clear its
+      # queue, even in the gap between the first add and the runner starting.
+      - if:
+          - condition: template
+            value_template: "{{ logged and state_attr('sensor.retic_next_run', 'mode') == 'smart' }}"
+        then:
+          - condition: template
+            value_template: >
+              {{ is_state('input_text.retic_queue', '')
+                 and is_state('script.retic_run_queue', 'off')
+                 and is_state('script.retic_run_zone', 'off') }}
+        else:
+          - action: script.retic_queue
+            data:
+              action: stop
+          - action: script.turn_off
+            target:
+              entity_id: script.retic_run_queue
       # Logged here rather than by the caller, so a call turned away because a
       # run is already going doesn't leave a "watering" entry nothing finishes.
       # Logged as watering first, so a run cut short by a restart still shows.
@@ -848,7 +871,12 @@ automation:
           # the usual number of days away. Any other skip tries again tomorrow.
           skip: >
             {% if is_state('input_boolean.retic_enabled', 'off') %}{{ {'reason': 'the retic is switched off'} }}
-            {% elif states.valve | selectattr('entity_id', 'match', 'valve\.retic_') | selectattr('state', 'in', ['unknown', 'unavailable']) | list %}{{ {'reason': "Home Assistant can't read every zone"} }}
+            {% elif mode == 'smart' and (is_state('script.retic_run_queue', 'on')
+                      or not is_state('input_text.retic_queue', '')
+                      or is_state('binary_sensor.retic_watering', 'on')
+                      or states.valve | selectattr('entity_id', 'match', 'valve[.]retic_') | selectattr('state', 'in', ['open', 'opening']) | list) %}
+              {{ {'reason': 'watering is already in progress'} }}
+            {% elif states.valve | selectattr('entity_id', 'match', 'valve[.]retic_') | selectattr('state', 'in', ['unknown', 'unavailable']) | list %}{{ {'reason': "Home Assistant can't read every zone"} }}
             {% elif states('sensor.retic_dial_position') not in ['unknown', 'unavailable'] and states('sensor.retic_dial_position') | lower != 'run' %}{{ {'reason': "the controller's dial is on " ~ states('sensor.retic_dial_position')} }}
             {% elif is_state('binary_sensor.retic_rain_sensor', 'on') %}{{ {'reason': 'the rain sensor is wet', 'wet': true} }}
             {# Fail closed: a missed watering is cheap, watering after heavy rain isn't,
