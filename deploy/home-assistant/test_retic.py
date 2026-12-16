@@ -16,6 +16,13 @@ FRONT = "valve.retic_front_grass"
 BACK = "valve.retic_back_grass_left"
 
 
+def parse_datetime(value, default=None):
+    try:
+        return datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return default
+
+
 class Garden:
     def __init__(self):
         self.now = datetime.fromisoformat("2026-12-15T17:00:00+08:00")
@@ -37,7 +44,7 @@ class Garden:
         self.env.globals.update(
             now=lambda: self.now, states=states, timedelta=timedelta,
             today_at=lambda time: datetime.combine(self.now.date(), datetime.strptime(time, "%H:%M").time(), self.now.tzinfo),
-            as_local=lambda dt: dt, as_datetime=lambda s, default=None: datetime.fromisoformat(s) if s else default,
+            as_local=lambda dt: dt, as_datetime=parse_datetime,
             as_timestamp=lambda dt: dt.timestamp(),
             state_attr=lambda key, field: getattr(states.sensor, key.split(".")[1]).attributes.get(field),
         )
@@ -135,7 +142,7 @@ class ReticTest(unittest.TestCase):
         run = dict(at="2026-12-15T06:00:00+08:00", result="watered")
         self.assertEqual(reload_history(run["at"], {"log": [run]}), [run])
         self.assertTrue(garden.predict_next().startswith("2026-12-17"))
-        for invalid in ("broken", {}, None, [{"result": "watered"}]):
+        for invalid in ("broken", {}, None, [{"result": "watered"}], [{"at": "bad", "result": "watered"}]):
             reload_history(run["at"], {"log": invalid})
             self.assertIsNone(garden.predict_next())
 
