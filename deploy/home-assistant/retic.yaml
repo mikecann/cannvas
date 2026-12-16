@@ -220,9 +220,20 @@ template:
           {% set end = as_local(trigger.to_state.last_changed) if trigger.to_state is not none else now() %}
           {% set seconds = (end - trigger.from_state.last_changed).total_seconds() %}
           {% if seconds >= 20 %}
+            {% set minutes = ([seconds / 60, 16] | min) | round(1) %}
+            {% set midnight = end.replace(hour=0, minute=0, second=0, microsecond=0) %}
+            {% set yesterday = (midnight.date() - timedelta(days=1)).isoformat() %}
+            {% set prior = (minutes - (end - midnight).total_seconds() / 60) | round(1) %}
+            {# If yesterday has already settled, apply the whole run now
+               rather than reopening yesterday or losing its share. #}
+            {% if prior > 0 and states('sensor.retic_dryness') < yesterday %}
+              {% set saved = saved + [{'zone': trigger.entity_id, 'day': yesterday,
+                                      'minutes': prior, 'elapsed': 1}] %}
+              {% set minutes = (minutes - prior) | round(1) %}
+            {% endif %}
             {{ saved + [{'zone': trigger.entity_id, 'day': end.date().isoformat(),
-                         'minutes': ([seconds / 60, 16] | min) | round(1),
-                         'elapsed': [[(end.hour + end.minute / 60 - 6) / 12, 0] | max, 1] | min}] }}
+                         'minutes': minutes,
+                         'elapsed': [[(end.hour + end.minute / 60 - 6) / 12, 0] | max, 1] | min}] if minutes > 0 else saved }}
           {% else %}{{ saved }}{% endif %}
         {% else %}{{ saved }}{% endif %}
       # Settle each day once using the actual weather. Assume evaporation
@@ -664,7 +675,9 @@ script:
         value_template: >
           {{ not auto_run or (is_state('input_text.retic_queue', '')
              and is_state('script.retic_run_queue', 'off')
-             and is_state('script.retic_run_zone', 'off')) }}
+             and is_state('script.retic_run_zone', 'off')
+             and not is_state('binary_sensor.retic_watering', 'on')
+             and not (states.valve | selectattr('entity_id', 'match', 'valve[.]retic_') | selectattr('state', 'in', ['open', 'opening']) | list)) }}
       - if:
           - condition: template
             value_template: "{{ not auto_run }}"
@@ -889,6 +902,7 @@ automation:
                and the skip reason shows in Cannvas so a dead feed gets noticed. #}
             {% elif past is none or ahead is none %}{{ {'reason': "there's no rain data"} }}
             {% elif mode != 'fixed' and states('sensor.retic_dryness') in ['unknown', 'unavailable'] %}{{ {'reason': "Home Assistant doesn't know how dry it is"} }}
+            {% elif mode != 'fixed' and states('sensor.retic_dryness') < (now().date() - timedelta(days=1)).isoformat() %}{{ {'reason': "yesterday's weather is incomplete"} }}
             {% elif mode == 'fixed' and past >= past_limit %}{{ {'reason': past ~ ' mm of rain in the last 24 hours', 'wet': true} }}
             {% elif mode != 'smart' and ahead >= ahead_limit %}{{ {'reason': ahead ~ ' mm of rain forecast in the next 12 hours', 'wet': true} }}
             {% elif mode == 'smart' and decision.rain %}{{ {'reason': rain_coming ~ ' mm of rain on the way', 'wet': true} }}

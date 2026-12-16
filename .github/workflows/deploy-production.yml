@@ -38,6 +38,12 @@ jobs:
       - name: Run regression tests
         run: pnpm test
 
+      - name: Replay retic watering against Home Assistant templates
+        run: |
+          python3 -m venv "$RUNNER_TEMP/retic"
+          "$RUNNER_TEMP/retic/bin/pip" install Jinja2 PyYAML
+          "$RUNNER_TEMP/retic/bin/python" deploy/home-assistant/test_retic.py
+
       - name: Lint
         run: pnpm lint
 

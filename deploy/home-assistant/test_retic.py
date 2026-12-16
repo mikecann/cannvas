@@ -23,7 +23,8 @@ class Garden:
                           precipitation_sum=[0, 0, 0], et0_fao_evapotranspiration=[6.39, 7, 7.88])
         self.weather = SimpleNamespace(state=self.now.isoformat(), attributes=dict(daily=self.daily))
         self.dry = SimpleNamespace(state="2026-12-14", attributes=dict(short={FRONT: 3.8, BACK: 3.8}))
-        states = lambda key: self.dry.state if key == "sensor.retic_dryness" else ""
+        states = lambda key: self.dry.state if key == "sensor.retic_dryness" else "run" if key == "sensor.retic_dial_position" else ""
+        states.valve = []
         states.sensor = SimpleNamespace(retic_weather=self.weather, retic_dryness=self.dry)
         self.env = Environment(undefined=StrictUndefined, extensions=["jinja2.ext.loopcontrols"])
         self.env.tests["match"] = lambda value, pattern: re.match(pattern, value)
@@ -90,7 +91,7 @@ class ReticTest(unittest.TestCase):
         actions = PACKAGE["script"]["retic_run_schedule"]["sequence"]
         guard = actions[1]["value_template"]
         states = {"input_text.retic_queue": "", "script.retic_run_queue": "off", "script.retic_run_zone": "off"}
-        garden.env.globals["is_state"] = lambda key, state: states[key] == state
+        garden.env.globals["is_state"] = lambda key, state: states.get(key) == state
         self.assertTrue(garden.render_value(guard, dict(auto_run=True)))
         states["input_text.retic_queue"] = FRONT + ":10"
         self.assertFalse(garden.render_value(guard, dict(auto_run=True)))
@@ -130,6 +131,25 @@ class ReticTest(unittest.TestCase):
         garden.now += timedelta(days=15)
         self.assertEqual(garden.update_balance()[FRONT], 0.3)
         self.assertEqual(garden.dry.attributes["pending"], [])
+
+    def test_midnight_run(self):
+        garden = Garden()
+        garden.now = garden.now.replace(day=16, hour=0, minute=5)
+        garden.update_balance(600)
+        runs = garden.dry.attributes["pending"]
+        self.assertEqual([(run["day"], run["minutes"]) for run in runs],
+                         [("2026-12-15", 5), ("2026-12-16", 5)])
+        garden.weather.state = garden.now.isoformat()
+        self.assertEqual(garden.update_balance()[FRONT], 1.3)
+
+    def test_skip_if_yesterday_is_missing(self):
+        garden = Garden()
+        garden.now += timedelta(days=1)
+        skip = next(action["variables"]["skip"] for action in PACKAGE["automation"][0]["actions"]
+                    if "skip" in action.get("variables", {}))
+        garden.env.globals["is_state"] = lambda key, state: key == "input_text.retic_queue" and state == ""
+        reason = garden.render_value(skip, dict(mode="smart", past=0, ahead=0))
+        self.assertIn("incomplete", reason["reason"])
 
     def test_partial_runs_and_echoes(self):
         garden = Garden()
