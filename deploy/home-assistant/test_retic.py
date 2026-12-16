@@ -23,7 +23,11 @@ class Garden:
                           precipitation_sum=[0, 0, 0], et0_fao_evapotranspiration=[6.39, 7, 7.88])
         self.weather = SimpleNamespace(state=self.now.isoformat(), attributes=dict(daily=self.daily))
         self.dry = SimpleNamespace(state="2026-12-14", attributes=dict(short={FRONT: 3.8, BACK: 3.8}))
-        states = lambda key: self.dry.state if key == "sensor.retic_dryness" else "run" if key == "sensor.retic_dial_position" else ""
+        self.history_state = "empty"
+
+        def states(key):
+            return {"sensor.retic_dryness": self.dry.state, "sensor.retic_history": self.history_state,
+                    "sensor.retic_dial_position": "run"}.get(key, "")
         states.valve = []
         states.sensor = SimpleNamespace(retic_weather=self.weather, retic_dryness=self.dry)
         self.log = []
@@ -33,7 +37,7 @@ class Garden:
         self.env.globals.update(
             now=lambda: self.now, states=states, timedelta=timedelta,
             today_at=lambda time: datetime.combine(self.now.date(), datetime.strptime(time, "%H:%M").time(), self.now.tzinfo),
-            as_local=lambda dt: dt, as_datetime=lambda s, default=None: datetime.fromisoformat(s),
+            as_local=lambda dt: dt, as_datetime=lambda s, default=None: datetime.fromisoformat(s) if s else default,
             as_timestamp=lambda dt: dt.timestamp(),
             state_attr=lambda key, field: getattr(states.sensor, key.split(".")[1]).attributes.get(field),
         )
@@ -111,6 +115,29 @@ class ReticTest(unittest.TestCase):
             self.assertEqual(garden.render_value(allowed, dict(auto_from=earliest, mode=mode)), mode != "smart")
         garden.now += timedelta(days=1)
         self.assertTrue(garden.render_value(allowed, dict(auto_from=earliest, mode="smart")))
+
+    def test_unready_history_blocks_auto_until_initialised(self):
+        garden = Garden()
+        garden.update_balance()
+        for state in ("unavailable", "unknown"):
+            garden.history_state = state
+            self.assertIsNone(garden.predict_next())
+        history = PACKAGE["template"][4]["sensor"][0]
+        def reload_history(state, attrs):
+            context = dict(trigger=dict(id="reload"), this=SimpleNamespace(state=state, attributes=attrs))
+            garden.history_state = garden.render_value(history["state"], context)
+            log = garden.render_value(history["attributes"]["log"], context)
+            garden.env.globals["states"].sensor.retic_history.attributes["log"] = log
+            return log
+
+        self.assertEqual(reload_history("unknown", {}), [])
+        self.assertTrue(garden.predict_next().startswith("2026-12-16"))
+        run = dict(at="2026-12-15T06:00:00+08:00", result="watered")
+        self.assertEqual(reload_history(run["at"], {"log": [run]}), [run])
+        self.assertTrue(garden.predict_next().startswith("2026-12-17"))
+        for invalid in ("broken", {}, None, [{"result": "watered"}]):
+            reload_history(run["at"], {"log": invalid})
+            self.assertIsNone(garden.predict_next())
 
     def test_evening_runs_survive_midnight(self):
         garden = Garden()
