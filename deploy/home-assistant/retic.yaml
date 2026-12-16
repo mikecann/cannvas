@@ -215,9 +215,7 @@ template:
       # 20-second minimum and round to tenths of a minute, capped at its
       # 16-minute shutoff. Script completion mustn't credit the run again.
       runs: >-
-        {% set prior = state_attr('sensor.retic_dryness', 'pending') or [] %}
-        {% set cutoff = (now().date() - timedelta(days=14)).isoformat() %}
-        {% set saved = prior | selectattr('day', 'ge', cutoff) | list %}
+        {% set saved = state_attr('sensor.retic_dryness', 'pending') or [] %}
         {% if trigger.id == 'watered' %}
           {% set end = as_local(trigger.to_state.last_changed) if trigger.to_state is not none else now() %}
           {% set seconds = (end - trigger.from_state.last_changed).total_seconds() %}
@@ -238,9 +236,14 @@ template:
         {% set daily = w.attributes.daily if w is not none and w.attributes.daily is mapping else none %}
         {% set fetched = as_datetime(w.state, none) if w is not none else none %}
         {% set until = [as_local(fetched).date(), now().date()] | min if fetched is not none else none %}
-        {% set ns = namespace(through=old, days=[], opening={}, short={}, credit={}) %}
+        {# Beyond the 14-day weather window, keep observed watering but
+           don't invent weather. Within it, wait for any missing day. #}
+        {% set oldest = (now().date() - timedelta(days=14)).isoformat() %}
+        {% set through = [old, (now().date() - timedelta(days=15)).isoformat()] | max %}
+        {% set ns = namespace(through=through, days=[], opening={}, short={}, credit={}) %}
         {% if daily is mapping and fetched is not none %}
-          {% for day in daily.time if day > old and day < until.isoformat() %}
+          {% for day in daily.time if day > through and day < until.isoformat() %}
+            {% if day != (as_datetime(ns.through).date() + timedelta(days=1)).isoformat() %}{% break %}{% endif %}
             {% set i = daily.time.index(day) %}
             {% if daily.et0_fao_evapotranspiration[i] is not number or daily.precipitation_sum[i] is not number %}{% break %}{% endif %}
             {% set ns.days = ns.days + [i] %}
@@ -252,6 +255,9 @@ template:
         {% for zone, config in setup.items() %}
           {% set mm = namespace(value=before.get(zone, 0) | float(0), extra=0) %}
           {% set local_runs = runs | selectattr('zone', 'eq', zone) | list %}
+          {% for run in local_runs if run.day < oldest %}
+            {% set mm.value = [mm.value - run.minutes * config.rate, 0] | max %}
+          {% endfor %}
           {% for i in ns.days %}
             {% set loss = daily.et0_fao_evapotranspiration[i] * config.crop %}
             {% for run in local_runs if run.day == daily.time[i] %}
@@ -651,18 +657,18 @@ script:
           plan: "{{ zones if zones is defined and zones is not string and zones is iterable else (state_attr('sensor.retic_next_run', 'zones') or []) }}"
           planned: "{{ plan | map(attribute='minutes') | map('int', 0) | sum }}"
           logged: "{{ started is defined and started is string and started != '' }}"
+          auto_run: "{{ logged and state_attr('sensor.retic_next_run', 'mode') == 'smart' }}"
       # A manual add can arrive while Auto is deciding. Never clear its
       # queue, even in the gap between the first add and the runner starting.
+      - condition: template
+        value_template: >
+          {{ not auto_run or (is_state('input_text.retic_queue', '')
+             and is_state('script.retic_run_queue', 'off')
+             and is_state('script.retic_run_zone', 'off')) }}
       - if:
           - condition: template
-            value_template: "{{ logged and state_attr('sensor.retic_next_run', 'mode') == 'smart' }}"
+            value_template: "{{ not auto_run }}"
         then:
-          - condition: template
-            value_template: >
-              {{ is_state('input_text.retic_queue', '')
-                 and is_state('script.retic_run_queue', 'off')
-                 and is_state('script.retic_run_zone', 'off') }}
-        else:
           - action: script.retic_queue
             data:
               action: stop

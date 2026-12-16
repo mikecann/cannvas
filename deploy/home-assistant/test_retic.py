@@ -88,12 +88,12 @@ class ReticTest(unittest.TestCase):
     def test_schedule_boundary(self):
         garden = Garden()
         actions = PACKAGE["script"]["retic_run_schedule"]["sequence"]
-        guard = actions[1]["then"][0]["value_template"]
+        guard = actions[1]["value_template"]
         states = {"input_text.retic_queue": "", "script.retic_run_queue": "off", "script.retic_run_zone": "off"}
         garden.env.globals["is_state"] = lambda key, state: states[key] == state
-        self.assertTrue(garden.render_value(guard, {}))
+        self.assertTrue(garden.render_value(guard, dict(auto_run=True)))
         states["input_text.retic_queue"] = FRONT + ":10"
-        self.assertFalse(garden.render_value(guard, {}))
+        self.assertFalse(garden.render_value(guard, dict(auto_run=True)))
 
     def test_late_weather_still_gets_a_morning_check(self):
         garden = Garden()
@@ -116,6 +116,19 @@ class ReticTest(unittest.TestCase):
         garden.now += timedelta(days=1)
         garden.weather.state = garden.now.isoformat()
         self.assertEqual(garden.update_balance()[FRONT], 2.7)
+        self.assertEqual(garden.dry.attributes["pending"], [])
+
+    def test_missing_date_does_not_erase_run(self):
+        garden = Garden()
+        garden.update_balance(300)
+        for values in garden.daily.values():
+            values.pop(0)
+        garden.now += timedelta(days=2)
+        garden.weather.state = garden.now.isoformat()
+        self.assertEqual(garden.update_balance()[FRONT], 0.3)
+        self.assertEqual(garden.dry.state, "2026-12-14")
+        garden.now += timedelta(days=15)
+        self.assertEqual(garden.update_balance()[FRONT], 0.3)
         self.assertEqual(garden.dry.attributes["pending"], [])
 
     def test_partial_runs_and_echoes(self):
