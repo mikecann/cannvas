@@ -16,6 +16,13 @@ FRONT = "valve.retic_front_grass"
 BACK = "valve.retic_back_grass_left"
 
 
+def parse_datetime(value, default=None):
+    try:
+        return datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return default
+
+
 class Garden:
     def __init__(self):
         self.now = datetime.fromisoformat("2026-12-15T17:00:00+08:00")
@@ -23,15 +30,21 @@ class Garden:
                           precipitation_sum=[0, 0, 0], et0_fao_evapotranspiration=[6.39, 7, 7.88])
         self.weather = SimpleNamespace(state=self.now.isoformat(), attributes=dict(daily=self.daily))
         self.dry = SimpleNamespace(state="2026-12-14", attributes=dict(short={FRONT: 3.8, BACK: 3.8}))
-        states = lambda key: self.dry.state if key == "sensor.retic_dryness" else "run" if key == "sensor.retic_dial_position" else ""
+        self.history_state = "empty"
+
+        def states(key):
+            return {"sensor.retic_dryness": self.dry.state, "sensor.retic_history": self.history_state,
+                    "sensor.retic_dial_position": "run"}.get(key, "")
         states.valve = []
         states.sensor = SimpleNamespace(retic_weather=self.weather, retic_dryness=self.dry)
+        self.log = []
+        states.sensor.retic_history = SimpleNamespace(attributes={"log": self.log})
         self.env = Environment(undefined=StrictUndefined, extensions=["jinja2.ext.loopcontrols"])
         self.env.tests["match"] = lambda value, pattern: re.match(pattern, value)
         self.env.globals.update(
             now=lambda: self.now, states=states, timedelta=timedelta,
             today_at=lambda time: datetime.combine(self.now.date(), datetime.strptime(time, "%H:%M").time(), self.now.tzinfo),
-            as_local=lambda dt: dt, as_datetime=lambda s, default=None: datetime.fromisoformat(s),
+            as_local=lambda dt: dt, as_datetime=parse_datetime,
             as_timestamp=lambda dt: dt.timestamp(),
             state_attr=lambda key, field: getattr(states.sensor, key.split(".")[1]).attributes.get(field),
         )
@@ -66,6 +79,73 @@ class Garden:
 
 
 class ReticTest(unittest.TestCase):
+    def test_auto_counts_distinct_scheduled_mornings(self):
+        garden = Garden()
+        garden.now = garden.now.replace(day=17, hour=7)
+        garden.log.extend([
+            dict(at="2026-12-14T06:00:00+08:00", result="watered"),
+            dict(at="2026-12-15T06:00:00+08:00", result="skipped", wet=True),
+            dict(at="2026-12-16T06:00:00+08:00", result="watered"),
+            dict(at="2026-12-16T07:00:00+08:00", result="watered"),
+            dict(at="2026-12-17T06:00:00+08:00", result="stopped", minutes=19),
+        ])
+        garden.update_balance()
+        self.assertTrue(garden.predict_next().startswith("2026-12-21"))
+        garden.log.pop(0)
+        self.assertTrue(garden.predict_next().startswith("2026-12-19"))
+        garden.log[-1]["minutes"] = None  # restart
+        self.assertTrue(garden.predict_next().startswith("2026-12-19"))
+        garden.log[-1]["result"] = "skipped"
+        self.assertTrue(garden.predict_next().startswith("2026-12-18"))
+
+    def test_hot_morning_still_respects_spacing_and_late_weather(self):
+        garden = Garden()
+        garden.now = garden.now.replace(hour=5)
+        garden.daily["temperature_2m_max"] = [36, 37, 38]
+        garden.daily["et0_fao_evapotranspiration"] = [3, 5, 5]
+        garden.update_balance()
+        self.assertTrue(garden.predict_next().startswith("2026-12-15"))
+        garden.log.append(dict(at="2026-12-14T06:00:00+08:00", result="watering"))
+        garden.dry.state = "2026-12-13"
+        self.assertTrue(garden.predict_next().startswith("2026-12-16"))
+
+    def test_old_timer_cannot_bypass_auto_limit(self):
+        garden = Garden()
+        garden.log.append(dict(at="2026-12-14T06:00:00+08:00", result="watered"))
+        actions = PACKAGE["automation"][0]["actions"]
+        rule = next(a["variables"]["auto_from"] for a in actions if "auto_from" in a.get("variables", {}))
+        self.assertEqual(rule, NEXT["variables"]["auto_from"])
+        allowed = next(a["value_template"] for a in actions if "auto_from" in a.get("value_template", ""))
+        earliest = garden.render_value(rule, {})
+        garden.env.globals["is_state"] = lambda key, state: False
+        for mode in ("smart", "days", "fixed"):
+            self.assertEqual(garden.render_value(allowed, dict(auto_from=earliest, mode=mode)), mode != "smart")
+        garden.now += timedelta(days=1)
+        self.assertTrue(garden.render_value(allowed, dict(auto_from=earliest, mode="smart")))
+
+    def test_unready_history_blocks_auto_until_initialised(self):
+        garden = Garden()
+        garden.update_balance()
+        for state in ("unavailable", "unknown"):
+            garden.history_state = state
+            self.assertIsNone(garden.predict_next())
+        history = PACKAGE["template"][4]["sensor"][0]
+        def reload_history(state, attrs):
+            context = dict(trigger=dict(id="reload"), this=SimpleNamespace(state=state, attributes=attrs))
+            garden.history_state = garden.render_value(history["state"], context)
+            log = garden.render_value(history["attributes"]["log"], context)
+            garden.env.globals["states"].sensor.retic_history.attributes["log"] = log
+            return log
+
+        self.assertEqual(reload_history("unknown", {}), [])
+        self.assertTrue(garden.predict_next().startswith("2026-12-16"))
+        run = dict(at="2026-12-15T06:00:00+08:00", result="watered")
+        self.assertEqual(reload_history(run["at"], {"log": [run]}), [run])
+        self.assertTrue(garden.predict_next().startswith("2026-12-17"))
+        for invalid in ("broken", {}, None, [{"result": "watered"}], [{"at": "bad", "result": "watered"}]):
+            reload_history(run["at"], {"log": invalid})
+            self.assertIsNone(garden.predict_next())
+
     def test_evening_runs_survive_midnight(self):
         garden = Garden()
         garden.now = garden.now.replace(hour=18)

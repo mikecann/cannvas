@@ -357,6 +357,33 @@ template:
       mode: >-
         {% set text = parts[3] if parts | length > 3 else '' %}
         {{ {'smart': 'smart', 'days': 'days', 'auto': 'days', 'fixed': 'fixed'}.get(text, 'smart') }}
+      # Auto leaves a morning off between starts, with at most three
+      # watering dates in any seven local days. The third latest start
+      # must drop out of that window before the next one can count.
+      # Use scheduled starts, including interrupted runs and restarts.
+      # Hand watering changes dryness but never appears in this log.
+      auto_from: &retic_auto_from >-
+        {% set log = state_attr('sensor.retic_history', 'log') %}
+        {% if states('sensor.retic_history') in ['unknown', 'unavailable']
+              or log is not sequence or log is string or log is mapping %}
+          {{ none }}
+        {% else %}
+          {% set ns = namespace(days=[], valid=true) %}
+          {% for entry in log %}
+            {% set at = as_datetime(entry.at | default(''), none) %}
+            {% if at is none or entry.result | default('') not in ['watering', 'watered', 'stopped', 'skipped'] %}
+              {% set ns.valid = false %}
+              {% break %}
+            {% elif entry.result != 'skipped' %}
+              {% set day = as_local(at).date() %}
+              {% if day not in ns.days %}{% set ns.days = ns.days + [day] %}{% endif %}
+            {% endif %}
+          {% endfor %}
+          {% set days = ns.days | sort(reverse=true) %}
+          {% set spaced = days[0] + timedelta(days=2) if days else now().date() %}
+          {% set weekly = days[2] + timedelta(days=7) if days | length >= 3 else now().date() %}
+          {{ ([spaced, weekly] | max).isoformat() if ns.valid else none }}
+        {% endif %}
       # Skip when the grass is likely wet already, or about to be.
       skip_past_mm: 3
       skip_forecast_mm: 5
@@ -386,13 +413,13 @@ template:
           {% set hourly = state_attr('sensor.retic_weather', 'hourly') %}
           {% set credit = state_attr('sensor.retic_dryness', 'credit') or {} %}
           {% set ns = namespace(next=none, mm={}, sum=0, n=0, rain_today=0) %}
-          {% if short is mapping and setup is mapping and daily is mapping %}
+          {% if auto_from is not none and short is mapping and setup is mapping and daily is mapping %}
             {% set today = now().date().isoformat() %}
             {# If yesterday's totals are late, keep today's check so the
                schedule can refresh the weather before making its decision. #}
             {% set yesterday = (now().date() - timedelta(days=1)).isoformat() %}
             {% set check = today_at(start) %}
-            {% if states('sensor.retic_dryness') < yesterday and check + timedelta(minutes=5) > now() and check.month not in off_months %}
+            {% if today >= auto_from and states('sensor.retic_dryness') < yesterday and check + timedelta(minutes=5) > now() and check.month not in off_months %}
               {% set ns.next = check %}
             {% endif %}
             {% set week_ago = (now().date() - timedelta(days=7)).isoformat() %}
@@ -418,8 +445,11 @@ template:
               {% set et = daily.et0_fao_evapotranspiration[i] if i >= 0 and daily.et0_fao_evapotranspiration[i] is number else mean_et %}
               {% set rain = daily.precipitation_sum[i] if i >= 0 and daily.precipitation_sum[i] is number else 0 %}
               {% set rain = [rain - ns.rain_today, 0] | max if day == 0 else rain %}
-              {% if ns.next is none and at + timedelta(minutes=5) > now() and at.month not in off_months %}
-                {% for zone, mm in ns.mm.items() if mm > 2 * setup[zone].rate and mm + et * setup[zone].crop >= setup[zone].trigger %}
+              {% if ns.next is none and date >= auto_from and at + timedelta(minutes=5) > now() and at.month not in off_months %}
+                {% set high = daily.temperature_2m_max[i] if i >= 0 and daily.temperature_2m_max is defined else none %}
+                {% set hot = high is number and high >= 36 %}
+                {% for zone, mm in ns.mm.items() if mm > 2 * setup[zone].rate and
+                    (mm + et * setup[zone].crop >= setup[zone].trigger or (hot and mm >= setup[zone].trigger / 2)) %}
                   {% set ns.next = at %}
                 {% endfor %}
               {% endif %}
@@ -462,28 +492,41 @@ template:
   - triggers:
       - trigger: event
         event_type: retic_schedule_result
+        id: record
+      # Publish an explicit empty log on first installation. Until this
+      # sensor is ready, a missing log must not mean a free week.
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: event_template_reloaded
     sensor:
       - name: Retic history
         unique_id: retic_history
         icon: mdi:history
-        state: "{{ trigger.event.data.at }}"
+        state: >
+          {{ trigger.event.data.at if trigger.id == 'record' else
+             (this.state if this.state not in ['unknown', 'unavailable'] else 'empty') }}
         attributes:
           log: >
-            {% set old = this.attributes.log if this.attributes.log is defined and this.attributes.log is not string else [] %}
-            {% set data = trigger.event.data %}
-            {% set entry = {
-              'at': data.at,
-              'result': data.result,
-              'reason': data.reason | default(none),
-              'minutes': data.minutes | default(none),
-              'rainBefore': data.rain_before | default(none),
-              'rainAfter': data.rain_after | default(none),
-              'wet': data.wet | default(false) in [true, 'true', 'True'],
-            } %}
-            {% if old and old[-1].at == entry.at %}
-              {% set old = old[:-1] %}
+            {% if trigger.id != 'record' %}
+              {{ this.attributes.log | default([] if this.state in ['empty', 'unknown', 'unavailable'] else none) }}
+            {% else %}
+              {% set old = this.attributes.log if this.attributes.log is defined and this.attributes.log is not string else [] %}
+              {% set data = trigger.event.data %}
+              {% set entry = {
+                'at': data.at,
+                'result': data.result,
+                'reason': data.reason | default(none),
+                'minutes': data.minutes | default(none),
+                'rainBefore': data.rain_before | default(none),
+                'rainAfter': data.rain_after | default(none),
+                'wet': data.wet | default(false) in [true, 'true', 'True'],
+              } %}
+              {% if old and old[-1].at == entry.at %}
+                {% set old = old[:-1] %}
+              {% endif %}
+              {{ (old + [entry])[-40:] }}
             {% endif %}
-            {{ (old + [entry])[-40:] }}
 
 script:
   retic_run_zone:
@@ -808,6 +851,9 @@ automation:
           past_limit: "{{ state_attr('sensor.retic_next_run', 'skip_past_mm') | float(3) }}"
           ahead_limit: "{{ state_attr('sensor.retic_next_run', 'skip_forecast_mm') | float(5) }}"
           mode: "{{ state_attr('sensor.retic_next_run', 'mode') or 'smart' }}"
+          # Recheck history after the weather refresh, even if the timer
+          # fired from an old prediction. Other modes keep their intervals.
+          auto_from: *retic_auto_from
           # Rain since midnight, which sensor.retic_dryness only counts after
           # the day ends. Each hourly value is the rain in the hour before.
           rain_today: >
@@ -911,6 +957,9 @@ automation:
             {% else %}{{ {} }}
             {% endif %}
           reason: "{{ skip.reason | default('') }}"
+      - condition: template
+        value_template: >
+          {{ mode != 'smart' or (auto_from is not none and now().date().isoformat() >= auto_from) }}
       # Auto checks every morning it expects to water. When the morning's
       # numbers say nothing needs it after all, that isn't logged as a skip,
       # so the history only shows real decisions.
