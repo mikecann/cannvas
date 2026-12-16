@@ -290,9 +290,10 @@ secret Home Assistant won't load its configuration.
   waiting) and stop (the lot). The first zone added starts
   `script.retic_run_queue`, which runs each zone through `retic_run_zone` and
   takes it off the front when it's done. Tapping a waiting zone's minutes again
-  takes it out. **Stop watering** empties the queue and closes every zone. The
-  schedule empties it too when it starts, and so does the master switch going
-  off. The queue starts empty after a restart.
+  takes it out. **Stop watering** empties the queue and closes every zone. Auto
+  skips a scheduled run if you're watering by hand. Set days and Manual
+  take over the queue when they start. Turning the master switch off clears it.
+  The queue starts empty after a restart.
 - **Schedule.** The cog next to the master switch (or **Change schedule** in
   the info panel) picks one of three modes, and shows only that mode's
   settings:
@@ -318,9 +319,14 @@ secret Home Assistant won't load its configuration.
 - **How dry each zone is.** `sensor.retic_dryness` keeps how many mm of water
   each zone is short. Each day takes away that day's evaporation (Open-Meteo's
   FAO ET0, which takes in heat, wind, humidity and sun) times the zone's crop
-  factor, and adds the rain. Each finished zone run (`retic_zone_watered`)
-  puts back its minutes times the zone's sprinkler rate, if the valve really
-  opened. A day only counts once weather fetched after it ended has both its
+  factor, and adds the rain. Home Assistant measures how long each valve
+  stays open, including runs started by hand or stopped early. It ignores
+  pulses under 20 seconds and counts up to 16 minutes per opening. It uses
+  the state Home Assistant sees, so a connection drop can affect the estimate.
+  Watering reduces the shortfall straight away. When the day's weather
+  arrives, it also covers evaporation up to the time you watered, assuming
+  water loss builds evenly from 6am to 6pm. Any surplus drains away.
+  A day only counts once weather fetched after it ended has both its
   numbers, so a forecast is never taken as what happened. Runs give each zone
   what it's short less the rain since midnight, up to 15 minutes (the WX8's
   limit), and a zone needing under 3 minutes waits. Each zone's trigger (7 mm,
