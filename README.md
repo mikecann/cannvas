@@ -297,9 +297,12 @@ secret Home Assistant won't load its configuration.
 - **Schedule.** The cog next to the master switch (or **Change schedule** in
   the info panel) picks one of three modes, and shows only that mode's
   settings:
-  - **Auto** waters when the garden needs it. Every morning a zone is dry
-    enough to need water by that night (or half way there on a day of 36°C or
-    more), it waters, and gives each zone what it's short less the rain
+  - **Auto** waters on up to three mornings in any seven days, with at
+    least one morning off between runs. A scheduled run that starts counts
+    even if stopped early. Rain skips and watering by hand don't use a day.
+    On an eligible morning, Auto waters if a zone will reach its trigger by
+    nightfall (or is halfway there on a day of 36°C or more). It gives
+    each zone what it's short less the rain
     expected in the next 24 hours. Zones the next
     24 hours' rain (weighted by its chance) will see to are left, and once
     one zone goes, any other at 70% of its trigger goes too. A morning when

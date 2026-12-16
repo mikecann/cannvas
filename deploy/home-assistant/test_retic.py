@@ -26,6 +26,8 @@ class Garden:
         states = lambda key: self.dry.state if key == "sensor.retic_dryness" else "run" if key == "sensor.retic_dial_position" else ""
         states.valve = []
         states.sensor = SimpleNamespace(retic_weather=self.weather, retic_dryness=self.dry)
+        self.log = []
+        states.sensor.retic_history = SimpleNamespace(attributes={"log": self.log})
         self.env = Environment(undefined=StrictUndefined, extensions=["jinja2.ext.loopcontrols"])
         self.env.tests["match"] = lambda value, pattern: re.match(pattern, value)
         self.env.globals.update(
@@ -66,6 +68,50 @@ class Garden:
 
 
 class ReticTest(unittest.TestCase):
+    def test_auto_counts_distinct_scheduled_mornings(self):
+        garden = Garden()
+        garden.now = garden.now.replace(day=17, hour=7)
+        garden.log.extend([
+            dict(at="2026-12-14T06:00:00+08:00", result="watered"),
+            dict(at="2026-12-15T06:00:00+08:00", result="skipped", wet=True),
+            dict(at="2026-12-16T06:00:00+08:00", result="watered"),
+            dict(at="2026-12-16T07:00:00+08:00", result="watered"),
+            dict(at="2026-12-17T06:00:00+08:00", result="stopped", minutes=19),
+        ])
+        garden.update_balance()
+        self.assertTrue(garden.predict_next().startswith("2026-12-21"))
+        garden.log.pop(0)
+        self.assertTrue(garden.predict_next().startswith("2026-12-19"))
+        garden.log[-1]["minutes"] = None  # restart
+        self.assertTrue(garden.predict_next().startswith("2026-12-19"))
+        garden.log[-1]["result"] = "skipped"
+        self.assertTrue(garden.predict_next().startswith("2026-12-18"))
+
+    def test_hot_morning_still_respects_spacing_and_late_weather(self):
+        garden = Garden()
+        garden.now = garden.now.replace(hour=5)
+        garden.daily["temperature_2m_max"] = [36, 37, 38]
+        garden.daily["et0_fao_evapotranspiration"] = [3, 5, 5]
+        garden.update_balance()
+        self.assertTrue(garden.predict_next().startswith("2026-12-15"))
+        garden.log.append(dict(at="2026-12-14T06:00:00+08:00", result="watering"))
+        garden.dry.state = "2026-12-13"
+        self.assertTrue(garden.predict_next().startswith("2026-12-16"))
+
+    def test_old_timer_cannot_bypass_auto_limit(self):
+        garden = Garden()
+        garden.log.append(dict(at="2026-12-14T06:00:00+08:00", result="watered"))
+        actions = PACKAGE["automation"][0]["actions"]
+        rule = next(a["variables"]["auto_from"] for a in actions if "auto_from" in a.get("variables", {}))
+        self.assertEqual(rule, NEXT["variables"]["auto_from"])
+        allowed = next(a["value_template"] for a in actions if "auto_from" in a.get("value_template", ""))
+        earliest = garden.render_value(rule, {})
+        garden.env.globals["is_state"] = lambda key, state: False
+        for mode in ("smart", "days", "fixed"):
+            self.assertEqual(garden.render_value(allowed, dict(auto_from=earliest, mode=mode)), mode != "smart")
+        garden.now += timedelta(days=1)
+        self.assertTrue(garden.render_value(allowed, dict(auto_from=earliest, mode="smart")))
+
     def test_evening_runs_survive_midnight(self):
         garden = Garden()
         garden.now = garden.now.replace(hour=18)
