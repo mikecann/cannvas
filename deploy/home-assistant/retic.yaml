@@ -601,6 +601,10 @@ script:
           - action: valve.close_valve
             target:
               entity_id: "{{ zone }}"
+          # Give a late open time to show, then close until it sticks.
+          - delay:
+              seconds: 5
+          - action: script.retic_close_all
           - stop: The zone didn't open
       - action: input_datetime.set_datetime
         target:
