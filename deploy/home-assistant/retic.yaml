@@ -588,6 +588,10 @@ script:
           until:
             - condition: template
               value_template: "{{ repeat.index >= 3 or is_state(zone, 'open') }}"
+      # Still shut after three tries, like with the dial off RUN: move on
+      # rather than time a run that isn't watering.
+      - condition: template
+        value_template: "{{ is_state(zone, 'open') }}"
       - action: input_datetime.set_datetime
         target:
           entity_id: input_datetime.retic_run_ends
