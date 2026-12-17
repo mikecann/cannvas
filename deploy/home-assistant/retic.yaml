@@ -578,6 +578,9 @@ script:
       # The WX8 can carry out a Stop's close a second or two late, after the
       # next start, which left it timing a run with the zone shut (17 Dec).
       # Check the zone is still open a few seconds on, and open it again if not.
+      # The run is timed from the first open, so checking doesn't lengthen it.
+      - variables:
+          ends: "{{ now().timestamp() + run_minutes * 60 }}"
       - repeat:
           sequence:
             - action: valve.open_valve
@@ -589,16 +592,27 @@ script:
             - condition: template
               value_template: "{{ repeat.index >= 3 or is_state(zone, 'open') }}"
       # Still shut after three tries, like with the dial off RUN: move on
-      # rather than time a run that isn't watering.
-      - condition: template
-        value_template: "{{ is_state(zone, 'open') }}"
+      # rather than time a run that isn't watering. Close it anyway, in case
+      # the last open lands late and would otherwise run to the WX8's timeout.
+      - if:
+          - condition: template
+            value_template: "{{ not is_state(zone, 'open') }}"
+        then:
+          - action: valve.close_valve
+            target:
+              entity_id: "{{ zone }}"
+          # Give a late open time to show, then close until it sticks.
+          - delay:
+              seconds: 5
+          - action: script.retic_close_all
+          - stop: The zone didn't open
       - action: input_datetime.set_datetime
         target:
           entity_id: input_datetime.retic_run_ends
         data:
-          timestamp: "{{ now().timestamp() + run_minutes * 60 }}"
+          timestamp: "{{ ends }}"
       - delay:
-          minutes: "{{ run_minutes }}"
+          seconds: "{{ [ends - now().timestamp(), 0] | max }}"
       - action: valve.close_valve
         target:
           entity_id: "{{ zone }}"
