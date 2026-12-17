@@ -575,9 +575,23 @@ script:
           # Never water two zones at once.
           - condition: template
             value_template: "{{ expand(others) | selectattr('state', 'ne', 'closed') | list | length == 0 }}"
-      - action: valve.open_valve
-        target:
-          entity_id: "{{ zone }}"
+      # The WX8 can carry out a Stop's close a second or two late, after the
+      # next start, which left it timing a run with the zone shut (17 Dec).
+      # Check the zone is still open a few seconds on, and open it again if not.
+      - repeat:
+          sequence:
+            - action: valve.open_valve
+              target:
+                entity_id: "{{ zone }}"
+            - delay:
+                seconds: 4
+          until:
+            - condition: template
+              value_template: "{{ repeat.index >= 3 or is_state(zone, 'open') }}"
+      # Still shut after three tries, like with the dial off RUN: move on
+      # rather than time a run that isn't watering.
+      - condition: template
+        value_template: "{{ is_state(zone, 'open') }}"
       - action: input_datetime.set_datetime
         target:
           entity_id: input_datetime.retic_run_ends
