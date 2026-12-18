@@ -86,15 +86,19 @@ flow("K", "The dock learns the apps the family uses most", async ({ page, step }
   await openApp(page, "Solar");
   await page.clock.fastForward(10_000);
   await page.reload();
-  await expect(dock(page)).toBeVisible();
-  expect(await solarOpens()).toBe(1);
+  await step("K-07-restart-counts", "A restart still counts the open app", "Solar was on screen for ten seconds when the wall restarted, so that visit counts.", async () => {
+    await expect(dock(page)).toBeVisible();
+    expect(await solarOpens()).toBe(1);
+  });
 
   // A small, short screen: More scrolls, so every app in it can still be reached.
   await page.setViewportSize({ width: 390, height: 640 });
   await dock(page).getByRole("button", { name: "More", exact: true }).click();
   const weather = page.getByRole("dialog", { name: "More apps" }).getByRole("button").filter({ has: page.getByText("Weather", { exact: true }) });
   await weather.scrollIntoViewIfNeeded();
-  await expect(weather).toBeInViewport({ ratio: 1 });
+  await step("K-08-short-screen", "More scrolls on a short screen", "On a small screen More is taller than the screen, so it scrolls and Weather can still be reached.", async () => {
+    await expect(weather).toBeInViewport({ ratio: 1 });
+  });
   await weather.click();
   await expect(page.locator(".app-weather")).toBeVisible();
 
