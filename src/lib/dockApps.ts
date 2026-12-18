@@ -13,8 +13,11 @@ export const USAGE_WINDOW_MS = 14 * 86_400_000;
 export const MIN_COUNTED_VIEW_MS = 3_000;
 /** How many more opens an app needs than the weakest auto slot to replace it. */
 export const SWAP_MARGIN = 2;
-/** Keeps localStorage tiny however busy the wall gets. */
-export const MAX_USAGE_ENTRIES = 600;
+/**
+ * Keeps localStorage small (about 70 KB) however busy the wall gets. Only
+ * reached at over 140 opens a day, when the oldest opens drop out early.
+ */
+export const MAX_USAGE_ENTRIES = 2_000;
 
 export type AppUsage = { app: string; at: number };
 

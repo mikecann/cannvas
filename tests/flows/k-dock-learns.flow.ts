@@ -61,6 +61,10 @@ flow("K", "The dock learns the apps the family uses most", async ({ page, step }
     await expect(more.getByText("Weather", { exact: true })).toBeVisible();
     await expect(more.getByText("Home controls", { exact: true })).toBeVisible();
     await expect(more.getByText("Retic", { exact: true })).toHaveCount(0);
+    // Two columns on the wall: Weather and Home controls share the first row.
+    const [weather, home] = await Promise.all(["Weather", "Home controls"].map((label) =>
+      more.getByRole("button").filter({ has: page.getByText(label, { exact: true }) }).boundingBox()));
+    expect(weather && home && Math.abs(weather.y - home.y) < 2 && home.x > weather.x).toBe(true);
   });
 
   // Lights gets busy while the wall restarts. The dock must still come back
@@ -75,6 +79,24 @@ flow("K", "The dock learns the apps the family uses most", async ({ page, step }
     await expect(dock(page)).toBeVisible();
     expect(await dockLabels(page)).toEqual(LEARNED_DOCK);
   });
+
+  // A visit still on screen when the wall restarts counts too.
+  const solarOpens = () => page.evaluate(() =>
+    (JSON.parse(localStorage.getItem("cannvas-app-usage-v1") ?? "[]") as Array<{ app: string }>).filter(({ app }) => app === "solar").length);
+  await openApp(page, "Solar");
+  await page.clock.fastForward(10_000);
+  await page.reload();
+  await expect(dock(page)).toBeVisible();
+  expect(await solarOpens()).toBe(1);
+
+  // A small, short screen: More scrolls, so every app in it can still be reached.
+  await page.setViewportSize({ width: 390, height: 640 });
+  await dock(page).getByRole("button", { name: "More", exact: true }).click();
+  const weather = page.getByRole("dialog", { name: "More apps" }).getByRole("button").filter({ has: page.getByText("Weather", { exact: true }) });
+  await weather.scrollIntoViewIfNeeded();
+  await expect(weather).toBeInViewport({ ratio: 1 });
+  await weather.click();
+  await expect(page.locator(".app-weather")).toBeVisible();
 
   await app.expectNoSurprises();
 });
