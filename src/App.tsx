@@ -163,6 +163,13 @@ export function App() {
     pendingOpen.current = next && { ...next, at: now };
   }, []);
 
+  // A restart or power-off counts the app on screen, as leaving it would.
+  useEffect(() => {
+    const onPageHide = () => settleOpen(null);
+    window.addEventListener("pagehide", onPageHide);
+    return () => window.removeEventListener("pagehide", onPageHide);
+  }, [settleOpen]);
+
   const openDisplay = useCallback(() => {
     settleOpen(null);
     // Only re-pick the dock while nobody's using it, so a button never moves
