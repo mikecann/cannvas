@@ -45,6 +45,7 @@ import { useDeviceStatus } from "./data/DataProvider";
 import type { BackupStatus } from "./data/types";
 import { HOME_ASSISTANT_POWER_OFF_RECOVERY_MS, POWER_OFF_RECOVERY_MESSAGE, schedulePowerOffRecovery } from "./lib/actionTiming";
 import { runHomeAssistantAction } from "./lib/homeAssistantAction";
+import { isAppUsage, isStringList, MIN_COUNTED_VIEW_MS, pickAutoApps, readStored, recordOpen, writeStored } from "./lib/dockApps";
 import { dismissNativeKeyboard, installNativeKeyboard } from "./lib/nativeKeyboard";
 import { SCREEN_WAKE_EVENT } from "./lib/nightDim";
 import { useHeartbeat } from "./lib/useHeartbeat";
@@ -76,33 +77,40 @@ type AppId =
   | "inventory"
   | "display";
 
-const primaryApps = [
-  { id: "whiteboard" as const, label: "Whiteboard", icon: PencilLine },
-  { id: "chores" as const, label: "Joshua's chores", icon: CheckSquare2 },
-  { id: "todos" as const, label: "To-do's", icon: ListTodo },
-  { id: "calendar" as const, label: "Calendar", icon: CalendarDays },
-  { id: "weather" as const, label: "Weather", icon: CloudSun },
-  { id: "home-automation" as const, label: "Home controls", icon: HousePlug },
-];
-
-// Things used less often. The home screen's solar readout still opens Solar.
-const moreApps = [
+// Every app, in the order the dock and More show them.
+const allApps = [
+  { id: "whiteboard" as const, label: "Whiteboard", description: "Draw and leave notes", icon: PencilLine },
+  { id: "chores" as const, label: "Joshua's chores", description: "Joshy's jobs for today", icon: CheckSquare2 },
+  { id: "todos" as const, label: "To-do's", description: "Everyone's lists", icon: ListTodo },
+  { id: "calendar" as const, label: "Calendar", description: "What's on this month", icon: CalendarDays },
+  { id: "weather" as const, label: "Weather", description: "Forecast and rain", icon: CloudSun },
+  { id: "home-automation" as const, label: "Home controls", description: "Who's home and devices", icon: HousePlug },
+  { id: "vacuum" as const, label: "Vacuum", description: "Floor plan and room cleans", icon: Bot },
+  { id: "retic" as const, label: "Retic", description: "Water the garden", icon: Droplets },
   { id: "solar" as const, label: "Solar", description: "Power right now and today", icon: Sun },
   { id: "car" as const, label: "Car", description: "Battery and charging", icon: Car },
   { id: "lights" as const, label: "Lights", description: "Christmas lights outside", icon: Sparkles },
-  { id: "retic" as const, label: "Retic", description: "Water the garden", icon: Droplets },
-  { id: "vacuum" as const, label: "Vacuum", description: "Floor plan and room cleans", icon: Bot },
   { id: "sammy-tablets" as const, label: "Sammy", description: "Tablet schedule", icon: Dog },
   { id: "sammy-cam" as const, label: "Sammy Cam", description: "Live view and last night", icon: Cctv },
   { id: "inventory" as const, label: "Inventory", description: "Find household items", icon: PackageSearch },
   { id: "admin" as const, label: "Admin", description: "Wake word training", icon: SlidersHorizontal },
 ];
 
+// Always in the dock. The other slots go to the most used apps (lib/dockApps).
+const PINNED_APPS: readonly AppId[] = ["whiteboard", "chores"];
+const AUTO_SLOTS = 4;
+// What a new screen starts with: the dock as it was before it learned.
+const DEFAULT_AUTO_APPS: readonly AppId[] = ["todos", "calendar", "weather", "home-automation"];
+// Wake word training is a once-in-a-while job, never worth a dock slot.
+const AUTO_CANDIDATES = allApps.map(({ id }) => id).filter((id) => !PINNED_APPS.includes(id) && id !== "admin");
+const USAGE_KEY = "cannvas-app-usage-v1";
+const DOCK_KEY = "cannvas-dock-auto-v1";
+
 // A Home Assistant script that shuts the Pi down cleanly, then cuts the smart
 // plug feeding the TV and Pi until the 06:00 automation turns it back on.
 const POWER_OFF_SCRIPT = "script.cannvas_power_off";
 
-const appIds = new Set<string>([...primaryApps, ...moreApps].map(({ id }) => id));
+const appIds = new Set<string>(allApps.map(({ id }) => id));
 const isAppId = (value: string): value is AppId => value === "display" || appIds.has(value);
 
 const DEFAULT_IDLE_TIMEOUT = 5 * 60 * 1000;
@@ -111,6 +119,18 @@ const DEFAULT_IDLE_TIMEOUT = 5 * 60 * 1000;
 // someone home halfway through scrubbing back through the night or recording.
 const SLOW_IDLE_APPS = new Set<AppId>(["sammy-cam", "admin"]);
 const SLOW_IDLE_TIMEOUT = 30 * 60 * 1000;
+
+// With `learn` false it only tidies up `current` (unknown apps, gaps), so the
+// dock comes back exactly as it was after a reload.
+function pickDockApps(current: readonly string[], { learn = true } = {}): AppId[] {
+  return pickAutoApps({
+    candidates: AUTO_CANDIDATES,
+    current,
+    usage: learn ? readStored(USAGE_KEY, isAppUsage, []) : [],
+    now: Date.now(),
+    slots: AUTO_SLOTS,
+  }).filter(isAppId);
+}
 
 export function App() {
   const { isReady, backupStatus } = useDeviceStatus();
@@ -129,8 +149,30 @@ export function App() {
   const shownApp = useRef<AppId>("whiteboard");
   const idleTimer = useRef<number | undefined>(undefined);
   const idleTimeout = Number(import.meta.env.VITE_IDLE_TIMEOUT_MS) || DEFAULT_IDLE_TIMEOUT;
+  const [autoApps, setAutoApps] = useState<AppId[]>(() => pickDockApps(readStored(DOCK_KEY, isStringList, [...DEFAULT_AUTO_APPS]), { learn: false }));
+  // The app on screen and whether opening it should count towards the dock.
+  // It's only counted once it's left, if it stayed up long enough.
+  const pendingOpen = useRef<{ app: AppId; at: number; counts: boolean } | null>(null);
+
+  const settleOpen = useCallback((next: { app: AppId; counts: boolean } | null) => {
+    const now = Date.now();
+    const previous = pendingOpen.current;
+    if (previous?.counts && now - previous.at >= MIN_COUNTED_VIEW_MS) {
+      writeStored(USAGE_KEY, recordOpen(readStored(USAGE_KEY, isAppUsage, []), previous.app, now));
+    }
+    pendingOpen.current = next && { ...next, at: now };
+  }, []);
 
   const openDisplay = useCallback(() => {
+    settleOpen(null);
+    // Only re-pick the dock while nobody's using it, so a button never moves
+    // under someone's finger.
+    setAutoApps((current) => {
+      const next = pickDockApps(current);
+      if (next.join() === current.join()) return current;
+      writeStored(DOCK_KEY, next);
+      return next;
+    });
     // A focused field can be unmounted without firing focusout. Hide the native
     // keyboard explicitly so it never covers the idle display.
     dismissNativeKeyboard();
@@ -140,7 +182,7 @@ export function App() {
     setDisplaySession((session) => session + 1);
     shownApp.current = "display";
     setActiveApp("display");
-  }, []);
+  }, [settleOpen]);
 
   const resetIdleTimer = useCallback(() => {
     window.clearTimeout(idleTimer.current);
@@ -180,11 +222,13 @@ export function App() {
     };
   }, [moreOpen]);
 
-  const openApp = (app: AppId) => {
+  // `counts` is false when the wall reopens the last app on wake: nobody chose it.
+  const openApp = (app: AppId, { counts = true } = {}) => {
     setMoreOpen(false);
     if (app === "display") {
       openDisplay();
     } else {
+      if (app !== shownApp.current) settleOpen({ app, counts: counts && !PINNED_APPS.includes(app) });
       lastInteractiveApp.current = app;
       shownApp.current = app;
       setActiveApp(app);
@@ -196,7 +240,7 @@ export function App() {
     // A tap on the voice card only puts the reply away, like the doorbell
     // alert. It mustn't also leave the home screen for the last app.
     if (event?.target instanceof Element && event.target.closest(".voice-overlay")) return;
-    if (activeApp === "display") openApp(lastInteractiveApp.current);
+    if (activeApp === "display") openApp(lastInteractiveApp.current, { counts: false });
   };
 
   const requestPowerOff = () => {
@@ -234,6 +278,8 @@ export function App() {
     }
   };
 
+  const dockApps = allApps.filter(({ id }) => PINNED_APPS.includes(id) || autoApps.includes(id));
+  const moreApps = allApps.filter((app) => !dockApps.includes(app));
   const moreActive = moreApps.some(({ id }) => id === activeApp);
 
   return (
@@ -291,7 +337,7 @@ export function App() {
 
       {activeApp !== "display" && (
         <nav className="app-dock" aria-label="Cannvas apps">
-          {primaryApps.map(({ id, label, icon: Icon }) => (
+          {dockApps.map(({ id, label, icon: Icon }) => (
             <button
               className={activeApp === id ? "dock-item active" : "dock-item"}
               key={id}
@@ -305,7 +351,7 @@ export function App() {
           <div className="dock-more-wrap" ref={moreWrap}>
             {moreOpen && (
               <div className="more-apps-popover" role="dialog" aria-label="More apps">
-                <div><strong>More apps</strong><span>Things you use less often</span></div>
+                <div><strong>More apps</strong><span>The dock keeps the ones you use most</span></div>
                 {moreApps.map(({ id, label, description, icon: Icon }) => (
                   <button key={id} onClick={() => openApp(id)}>
                     <span className="more-app-icon"><Icon /></span>

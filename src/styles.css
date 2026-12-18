@@ -85,9 +85,9 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .keyboard-dismiss-button:active { transform: scale(.97); }
 .dock-divider { width: 1px; height: 46px; margin: 0 7px; flex: 0 0 auto; background: #d6cec1; }
 .dock-more-wrap { position: relative; }
-.more-apps-popover { position: absolute; z-index: 40; right: -8px; bottom: calc(100% + 20px); width: 310px; padding: 14px; display: grid; gap: 8px; border: 1px solid #d9d1c5; border-radius: 24px; background: rgba(255,253,248,.98); box-shadow: 0 20px 54px rgba(54,45,34,.24); }
+.more-apps-popover { position: absolute; z-index: 40; right: -8px; bottom: calc(100% + 20px); width: 600px; padding: 14px; display: grid; grid-template-columns: 1fr 1fr; gap: 8px; border: 1px solid #d9d1c5; border-radius: 24px; background: rgba(255,253,248,.98); box-shadow: 0 20px 54px rgba(54,45,34,.24); }
 .more-apps-popover::after { content: ""; position: absolute; right: 56px; bottom: -9px; width: 18px; height: 18px; transform: rotate(45deg); border-right: 1px solid #d9d1c5; border-bottom: 1px solid #d9d1c5; background: var(--paper); }
-.more-apps-popover > div { padding: 4px 6px 8px; display: flex; flex-direction: column; }
+.more-apps-popover > div { grid-column: 1 / -1; padding: 4px 6px 8px; display: flex; flex-direction: column; }
 .more-apps-popover > div strong { font: 700 1.25rem "Fraunces", serif; }
 .more-apps-popover > div span { margin-top: 2px; color: var(--muted); font-size: .75rem; }
 .more-apps-popover button { min-height: 72px; padding: 10px; display: grid; grid-template-columns: 48px 1fr; gap: 12px; align-items: center; border: 0; border-radius: 17px; background: #f2ede4; text-align: left; cursor: pointer; }
@@ -888,6 +888,8 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
   .app-dock { max-width: calc(100vw - 24px); bottom: 12px; gap: 1px; padding-inline: 6px; }
   .dock-item { min-width: clamp(38px, 9.7vw, 78px); padding-inline: 2px; }
   .dock-divider { margin-inline: 2px; }
+  /* Two columns only fit the wall's 1080px. */
+  .more-apps-popover { width: min(310px, calc(100vw - 24px)); grid-template-columns: 1fr; }
   .whiteboard-header { align-items: flex-start; }
   .whiteboard-date-controls { flex-wrap: wrap; justify-content: center; }
   .whiteboard-date-controls .date-picker { margin-left: 0; }
