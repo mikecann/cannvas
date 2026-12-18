@@ -25,16 +25,6 @@ function json(body: unknown, status = 200) {
   });
 }
 
-function tomorrowInPerth() {
-  const tomorrow = new Date(Date.now() + 24 * 60 * 60_000);
-  return new Intl.DateTimeFormat("en-CA", {
-    timeZone: "Australia/Perth",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  }).format(tomorrow);
-}
-
 http.route({
   path: "/google-tasks/connect",
   method: "GET",
@@ -109,51 +99,6 @@ http.route({
       "Google Tasks is connected to Cannvas. You can close this tab.",
       { status: 200, headers: { "Content-Type": "text/plain; charset=utf-8" } },
     );
-  }),
-});
-
-http.route({
-  path: "/quick-add-todo",
-  method: "POST",
-  handler: httpAction(async (ctx, request) => {
-    if (!bearerTokenMatches(request.headers.get("Authorization"), requiredEnv("CANNVAS_QUICK_ADD_TOKEN"))) {
-      return json({ error: "Unauthorized" }, 401);
-    }
-    let body: {
-      title?: unknown;
-      dueDate?: unknown;
-      assignee?: unknown;
-      priority?: unknown;
-    };
-    try {
-      body = await request.json();
-    } catch {
-      return json({ error: "Request body must be JSON" }, 400);
-    }
-    if (typeof body.title !== "string" || !body.title.trim()) {
-      return json({ error: "title is required" }, 400);
-    }
-    const assignee = body.assignee ?? "dad";
-    const priority = body.priority ?? "medium";
-    if (assignee !== "mum" && assignee !== "dad" && assignee !== "josh") {
-      return json({ error: "assignee must be mum, dad, or josh" }, 400);
-    }
-    if (priority !== "low" && priority !== "medium" && priority !== "high") {
-      return json({ error: "priority must be low, medium, or high" }, 400);
-    }
-    if (
-      body.dueDate !== undefined
-      && (typeof body.dueDate !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(body.dueDate))
-    ) {
-      return json({ error: "dueDate must use YYYY-MM-DD" }, 400);
-    }
-    const id = await ctx.runMutation(internal.todos.createFromShortcut, {
-      title: body.title,
-      dueDate: (body.dueDate as string | undefined) ?? tomorrowInPerth(),
-      assignee,
-      priority,
-    });
-    return json({ id, created: true }, 201);
   }),
 });
 

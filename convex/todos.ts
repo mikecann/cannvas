@@ -190,31 +190,6 @@ export const importLegacy = deviceMutation
   })
   .public();
 
-export const createFromShortcut = internalMutation({
-  args: {
-    title: v.string(),
-    assignee,
-    priority,
-    dueDate: v.optional(v.string()),
-  },
-  returns: v.id("todos"),
-  handler: async (ctx, args) => {
-    const now = Date.now();
-    const id = await ctx.db.insert("todos", {
-      title: cleanTitle(args.title),
-      assignee: args.assignee,
-      priority: args.priority,
-      dueDate: cleanDueDate(args.dueDate),
-      completed: false,
-      createdAt: now,
-      updatedAt: now,
-      syncState: "pending",
-    });
-    await ctx.scheduler.runAfter(0, internal.googleTasks.pushTodo, { todoId: id });
-    return id;
-  },
-});
-
 const syncTodo = v.object({
   id: v.id("todos"),
   title: v.string(),
