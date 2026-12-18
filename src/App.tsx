@@ -120,11 +120,13 @@ const DEFAULT_IDLE_TIMEOUT = 5 * 60 * 1000;
 const SLOW_IDLE_APPS = new Set<AppId>(["sammy-cam", "admin"]);
 const SLOW_IDLE_TIMEOUT = 30 * 60 * 1000;
 
-function pickDockApps(current: readonly string[]): AppId[] {
+// With `learn` false it only tidies up `current` (unknown apps, gaps), so the
+// dock comes back exactly as it was after a reload.
+function pickDockApps(current: readonly string[], { learn = true } = {}): AppId[] {
   return pickAutoApps({
     candidates: AUTO_CANDIDATES,
     current,
-    usage: readStored(USAGE_KEY, isAppUsage, []),
+    usage: learn ? readStored(USAGE_KEY, isAppUsage, []) : [],
     now: Date.now(),
     slots: AUTO_SLOTS,
   }).filter(isAppId);
@@ -147,7 +149,7 @@ export function App() {
   const shownApp = useRef<AppId>("whiteboard");
   const idleTimer = useRef<number | undefined>(undefined);
   const idleTimeout = Number(import.meta.env.VITE_IDLE_TIMEOUT_MS) || DEFAULT_IDLE_TIMEOUT;
-  const [autoApps, setAutoApps] = useState<AppId[]>(() => pickDockApps(readStored(DOCK_KEY, isStringList, [...DEFAULT_AUTO_APPS])));
+  const [autoApps, setAutoApps] = useState<AppId[]>(() => pickDockApps(readStored(DOCK_KEY, isStringList, [...DEFAULT_AUTO_APPS]), { learn: false }));
   // The app on screen and whether opening it should count towards the dock.
   // It's only counted once it's left, if it stayed up long enough.
   const pendingOpen = useRef<{ app: AppId; at: number; counts: boolean } | null>(null);

@@ -888,6 +888,8 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
   .app-dock { max-width: calc(100vw - 24px); bottom: 12px; gap: 1px; padding-inline: 6px; }
   .dock-item { min-width: clamp(38px, 9.7vw, 78px); padding-inline: 2px; }
   .dock-divider { margin-inline: 2px; }
+  /* Two columns only fit the wall's 1080px. */
+  .more-apps-popover { width: min(310px, calc(100vw - 24px)); grid-template-columns: 1fr; }
   .whiteboard-header { align-items: flex-start; }
   .whiteboard-date-controls { flex-wrap: wrap; justify-content: center; }
   .whiteboard-date-controls .date-picker { margin-left: 0; }
