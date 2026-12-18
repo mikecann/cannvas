@@ -157,7 +157,6 @@ pnpm exec convex env set GOOGLE_TASKS_CLIENT_ID '<OAuth client ID>'
 pnpm exec convex env set GOOGLE_TASKS_CLIENT_SECRET '<OAuth client secret>'
 pnpm exec convex env set GOOGLE_TASKS_REDIRECT_URI 'https://<deployment>.convex.site/google-tasks/callback'
 pnpm exec convex env set GOOGLE_TASKS_SETUP_TOKEN '<long random token>'
-pnpm exec convex env set CANNVAS_QUICK_ADD_TOKEN '<different long random token>'
 ```
 
 Open the connection link once while signed in to the Google account you want to
@@ -179,10 +178,6 @@ After checking Google, apply a large batch of deletions with:
 ```sh
 pnpm exec convex run googleTasks:poll '{"fullSync":true,"allowDeletions":<count>}'
 ```
-
-The `/quick-add-todo` endpoint can also accept a Bearer token from an Apple
-Shortcut. If the shortcut leaves out the person, priority, or date, Cannvas
-uses Dad, medium priority, and tomorrow in the `Australia/Perth` time zone.
 
 </details>
 
