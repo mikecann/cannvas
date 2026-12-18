@@ -37,14 +37,14 @@ test("opens older than the window stop counting", () => {
 
 test("unknown or duplicate stored apps are refilled from the most used", () => {
   const refilled = pick(opens("car", 3), ["todos", "gone", "todos", "admin"]);
-  assert.equal(refilled.length, 4);
-  assert.ok(refilled.includes("todos") && refilled.includes("car"));
-  assert.equal(new Set(refilled).size, 4);
+  assert.deepEqual(refilled, ["todos", "calendar", "weather", "car"]);
 });
 
 test("recordOpen drops aged entries and caps the log", () => {
   const usage = [{ app: "car", at: now - USAGE_WINDOW_MS - 1 }, { app: "car", at: now - 1 }];
   assert.deepEqual(recordOpen(usage, "retic", now), [{ app: "car", at: now - 1 }, { app: "retic", at: now }]);
   const full = opens("solar", MAX_USAGE_ENTRIES + 10);
-  assert.equal(recordOpen(full, "retic", now).length, MAX_USAGE_ENTRIES);
+  const capped = recordOpen(full, "retic", now);
+  assert.equal(capped.length, MAX_USAGE_ENTRIES);
+  assert.deepEqual(capped.at(-1), { app: "retic", at: now });
 });
