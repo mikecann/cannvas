@@ -1,0 +1,26 @@
+# The real temperature outside, from the Bureau of Meteorology's Busselton
+# Airport station (updated every 10 minutes, a few km from home).
+#
+# The Faikin has no outside sensor. Its "intake" reading is the air at the
+# indoor unit in the roof: roof air while the aircon is off, house air while
+# the fan runs. So the aircon page and pre-cooling use this instead.
+#
+# Copy to /config/packages on the Home Assistant Pi, then run rest.reload.
+rest:
+  - resource: https://reg.bom.gov.au/fwo/IDW60801/IDW60801.95611.json
+    scan_interval: 600
+    timeout: 20
+    headers:
+      # BOM refuses requests without a browser-like User-Agent.
+      User-Agent: Mozilla/5.0 (Home Assistant)
+    sensor:
+      - name: Outside temperature
+        unique_id: bom_busselton_airport_air_temp
+        value_template: "{{ value_json.observations.data[0].air_temp }}"
+        unit_of_measurement: "°C"
+        device_class: temperature
+        state_class: measurement
+        json_attributes_path: "$.observations.data[0]"
+        json_attributes:
+          - name
+          - local_date_time

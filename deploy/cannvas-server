@@ -1457,12 +1457,12 @@ def light_restart_target(body: dict[str, Any]) -> int:
 
 
 # The ducted Daikin in the roof, through the Faikin on its P1/P2 wires, which
-# reaches Home Assistant over MQTT. The Faikin's own names are muddled: its
-# "room" sensor reads the house (the return air) and "intake" reads the air
-# outside, so Home Assistant shows them renamed but the entity ids keep them.
+# reaches Home Assistant over MQTT. Its "room" sensor reads the house. It has
+# no outside sensor: "intake" is the air at the unit in the roof, so outside
+# comes from BOM's Busselton Airport station (outside_temperature.yaml).
 AIRCON = "climate.aircon"
 AIRCON_INSIDE = "sensor.aircon_room_temperature"
-AIRCON_OUTSIDE = "sensor.aircon_intake_temperature"
+AIRCON_OUTSIDE = "sensor.outside_temperature"
 AIRCON_COMPRESSOR = "binary_sensor.aircon_compressor_operating"
 AIRCON_MODES = ("off", "cool", "dry", "heat", "fan_only")
 AIRCON_FANS = ("low", "medium", "high")
