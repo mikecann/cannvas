@@ -1400,3 +1400,30 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .vacuum-maintenance strong { font-size: 1.05rem; font-weight: 800; }
 .vacuum-attention svg { color: #c26a1b; }
 .vacuum-settings-error { padding-top: 12px; color: #9c3522; font-size: .9rem; font-weight: 700; }
+
+/* Aircon: a thermostat for the ducted Daikin. */
+.aircon-app { height: 100%; padding: 36px 34px 22px; display: flex; flex-direction: column; gap: 18px; overflow-y: auto; background: var(--cream); }
+.aircon-app > h1 { font-size: 2.75rem; }
+.aircon-power, .aircon-setpoint, .aircon-options { border: 1px solid #e2dbd0; border-radius: 26px; background: var(--paper); box-shadow: 0 8px 22px rgba(64,53,38,.06); }
+.aircon-power { padding: 24px 26px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.aircon-power > div { display: flex; flex-direction: column; gap: 8px; }
+.aircon-power strong { font: 700 4.5rem/1 "Fraunces", serif; letter-spacing: -.04em; }
+.aircon-power span { color: var(--muted); font-size: 1.15rem; font-weight: 700; }
+.aircon-setpoint { padding: 44px 26px 56px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
+.aircon-setpoint > span { color: var(--muted); font-size: 1.15rem; font-weight: 700; }
+.aircon-setpoint-row { display: flex; align-items: center; gap: 48px; }
+.aircon-setpoint-row strong { min-width: 300px; text-align: center; font: 700 11rem/1 "DM Sans", sans-serif; letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
+.aircon-setpoint-row strong small { font-size: .45em; vertical-align: .9em; letter-spacing: 0; }
+.aircon-setpoint-row button { width: 104px; height: 104px; display: grid; place-items: center; border: 0; border-radius: 28px; color: var(--ink); background: #f1ece4; cursor: pointer; }
+.aircon-setpoint-row button svg { width: 44px; height: 44px; }
+.aircon-setpoint-row button:disabled { opacity: .4; cursor: default; }
+.aircon-setpoint.is-muted .aircon-setpoint-row strong { color: #c9c1b4; }
+.aircon-options { padding: 22px 26px 26px; display: flex; flex-direction: column; gap: 14px; }
+.aircon-options > strong { font-size: 1.25rem; }
+.aircon-options > strong + .aircon-choice + strong { margin-top: 10px; }
+.aircon-options > small { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 1rem; font-weight: 700; }
+.aircon-options > small svg { width: 18px; height: 18px; }
+.aircon-choice { display: flex; padding: 6px; gap: 6px; border-radius: 22px; background: #f1ece4; }
+.aircon-choice button { flex: 1; height: 88px; display: inline-flex; align-items: center; justify-content: center; gap: 10px; border: 0; border-radius: 17px; color: var(--muted); background: none; font: inherit; font-size: 1.2rem; font-weight: 700; cursor: pointer; }
+.aircon-choice button svg { width: 24px; height: 24px; }
+.aircon-choice button.is-current { color: var(--paper); background: var(--ink); }

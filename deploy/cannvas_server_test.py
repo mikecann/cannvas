@@ -110,6 +110,10 @@ def fake_states() -> list[dict]:
         {"entity_id": "vacuum.roborock_q7_max", "state": "docked", "attributes": {"friendly_name": "Roborock Q7 Max", "fan_speed": "balanced"}},
         {"entity_id": "sensor.roborock_q7_max_battery", "state": "100", "attributes": {"unit_of_measurement": "%"}},
         {"entity_id": "select.roborock_q7_max_mop_intensity", "state": "low"},
+        {"entity_id": "climate.aircon", "state": "cool", "attributes": {"temperature": 22, "fan_mode": "high", "current_temperature": 27}},
+        {"entity_id": "sensor.aircon_room_temperature", "state": "26.89063"},
+        {"entity_id": "sensor.aircon_intake_temperature", "state": "31.5"},
+        {"entity_id": "binary_sensor.aircon_compressor_operating", "state": "on"},
     ]
     return [FakeUpstream.state_overrides.get(str(state["entity_id"]), state) for state in states]
 
@@ -1255,6 +1259,39 @@ class CannvasServerTest(unittest.TestCase):
         self.module.wled_request = fake
         self.addCleanup(setattr, self.module, "wled_request", original)
         return calls
+
+    def test_aircon_reports_the_daikin(self) -> None:
+        self.connect_home_assistant()
+        response, body = self.request("GET", "/api/aircon")
+        self.assertEqual(response.status, 200)
+        self.assertEqual(json.loads(body), {
+            "configured": True, "available": True, "mode": "cool", "setpoint": 22.0, "fan": "high",
+            "inside": 26.89063, "outside": 31.5, "compressor": True,
+        })
+
+    def test_aircon_is_unavailable_while_the_faikin_is_offline(self) -> None:
+        self.connect_home_assistant()
+        self.override_states({"entity_id": "climate.aircon", "state": "unavailable", "attributes": {}})
+        _, body = self.request("GET", "/api/aircon")
+        aircon = json.loads(body)
+        self.assertEqual((aircon["available"], aircon["mode"], aircon["setpoint"]), (False, None, None))
+
+    def test_aircon_changes_set_temperature_and_fan_before_turning_on(self) -> None:
+        self.connect_home_assistant()
+        response, _ = self.post_json("/api/aircon", {"mode": "cool", "setpoint": 24, "fan": "low"})
+        self.assertEqual(response.status, 200)
+        self.assertEqual(FakeUpstream.posts, [
+            ("/api/services/climate/set_temperature", {"entity_id": "climate.aircon", "temperature": 24}),
+            ("/api/services/climate/set_fan_mode", {"entity_id": "climate.aircon", "fan_mode": "low"}),
+            ("/api/services/climate/set_hvac_mode", {"entity_id": "climate.aircon", "hvac_mode": "cool"}),
+        ])
+
+    def test_aircon_refuses_anything_else(self) -> None:
+        self.connect_home_assistant()
+        for body in ({}, {"mode": "auto"}, {"setpoint": 15}, {"setpoint": 33}, {"setpoint": 22.5}, {"setpoint": True}, {"fan": "turbo"}):
+            response, _ = self.post_json("/api/aircon", body)
+            self.assertEqual(response.status, 400, body)
+        self.assertEqual(FakeUpstream.posts, [])
 
     def test_lights_report_each_string(self) -> None:
         self.connect_home_assistant()

@@ -3,6 +3,7 @@
 // sunset. Retic, lights and car follow the shapes the real server sent that
 // evening; people, places and network devices are invented.
 import type { CalendarEvent, NewsHeadline, Todo } from "../../src/data/types";
+import type { AirconStatus } from "../../src/lib/aircon";
 import type { CarHistory, CarStatus } from "../../src/lib/car";
 import type { HomeAssistantEntity, NetworkStatus } from "../../src/lib/homeAssistant";
 import type { LightsStatus } from "../../src/lib/lights";
@@ -56,6 +57,11 @@ export function lights(): LightsStatus {
     strings: [],
     schedule: { onAt: "sunset", onTime: "19:00", offTime: "22:00", sunset: "2026-12-02T11:14:24+00:00" },
   };
+}
+
+/** The Daikin, off on a warm afternoon. */
+export function aircon(): AirconStatus {
+  return { configured: true, available: true, mode: "off", setpoint: 22, fan: "low", inside: 26.9, outside: 31.4, compressor: false };
 }
 
 /** The strings once the plug is on, as the real ones answered that night. */
