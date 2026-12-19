@@ -112,7 +112,7 @@ def fake_states() -> list[dict]:
         {"entity_id": "select.roborock_q7_max_mop_intensity", "state": "low"},
         {"entity_id": "climate.aircon", "state": "cool", "attributes": {"temperature": 22, "fan_mode": "high", "current_temperature": 27}},
         {"entity_id": "sensor.aircon_room_temperature", "state": "26.89063"},
-        {"entity_id": "sensor.aircon_intake_temperature", "state": "31.5"},
+        {"entity_id": "sensor.outside_temperature", "state": "31.5"},
         {"entity_id": "binary_sensor.aircon_compressor_operating", "state": "on"},
     ]
     return [FakeUpstream.state_overrides.get(str(state["entity_id"]), state) for state in states]
