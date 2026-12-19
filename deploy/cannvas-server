@@ -1456,6 +1456,65 @@ def light_restart_target(body: dict[str, Any]) -> int:
     return string
 
 
+# The ducted Daikin in the roof, through the Faikin on its P1/P2 wires, which
+# reaches Home Assistant over MQTT. The Faikin's own names are muddled: its
+# "room" sensor reads the house (the return air) and "intake" reads the air
+# outside, so Home Assistant shows them renamed but the entity ids keep them.
+AIRCON = "climate.aircon"
+AIRCON_INSIDE = "sensor.aircon_room_temperature"
+AIRCON_OUTSIDE = "sensor.aircon_intake_temperature"
+AIRCON_COMPRESSOR = "binary_sensor.aircon_compressor_operating"
+AIRCON_MODES = ("off", "cool", "dry", "heat", "fan_only")
+AIRCON_FANS = ("low", "medium", "high")
+# What the Faikin accepts, in whole degrees.
+AIRCON_MIN_TEMP = 16
+AIRCON_MAX_TEMP = 32
+
+
+def aircon_status(config: dict[str, str]) -> dict[str, Any]:
+    wanted = {AIRCON, AIRCON_INSIDE, AIRCON_OUTSIDE, AIRCON_COMPRESSOR}
+    states = {
+        entity["entity_id"]: entity
+        for entity in home_assistant_request(config, "/api/states", timeout=SOLAR_STATES_TIMEOUT) or []
+        if isinstance(entity, dict) and entity.get("entity_id") in wanted
+    }
+    climate = states.get(AIRCON) or {}
+    attributes = climate.get("attributes") if isinstance(climate.get("attributes"), dict) else {}
+    mode = known_state(climate)
+    fan = attributes.get("fan_mode")
+    inside = number((states.get(AIRCON_INSIDE) or {}).get("state"))
+    return {
+        "configured": True,
+        "available": mode in AIRCON_MODES,
+        "mode": mode if mode in AIRCON_MODES else None,
+        "setpoint": number(attributes.get("temperature")),
+        "fan": fan if fan in AIRCON_FANS else None,
+        "inside": inside if inside is not None else number(attributes.get("current_temperature")),
+        "outside": number((states.get(AIRCON_OUTSIDE) or {}).get("state")),
+        "compressor": on_off(states.get(AIRCON_COMPRESSOR) or {}),
+    }
+
+
+def aircon_changes(body: dict[str, Any]) -> dict[str, Any]:
+    changes: dict[str, Any] = {}
+    if "mode" in body:
+        if body["mode"] not in AIRCON_MODES:
+            raise ValueError("mode is off, cool, dry, heat or fan_only")
+        changes["mode"] = body["mode"]
+    if "setpoint" in body:
+        value = body["setpoint"]
+        if type(value) is not int or not AIRCON_MIN_TEMP <= value <= AIRCON_MAX_TEMP:
+            raise ValueError(f"setpoint is a whole number from {AIRCON_MIN_TEMP} to {AIRCON_MAX_TEMP}")
+        changes["setpoint"] = value
+    if "fan" in body:
+        if body["fan"] not in AIRCON_FANS:
+            raise ValueError("fan is low, medium or high")
+        changes["fan"] = body["fan"]
+    if not changes:
+        raise ValueError("Nothing to change")
+    return changes
+
+
 # The car page's graphs: the battery over the last day, and how much went into
 # the car each day this week, split into sun and grid. The plug's power sensor
 # updates every ~20 s while charging, so past days are worked out once and kept.
@@ -2037,6 +2096,36 @@ class CannvasHandler(SimpleHTTPRequestHandler):
         except Exception:
             self.send_json(502, {"error": f"String {string} didn't answer"})
 
+    def get_aircon(self, query: str) -> None:
+        config = load_config()
+        if not config:
+            self.send_json(200, {"configured": False})
+            return
+        try:
+            self.send_json(200, aircon_status(config))
+        except Exception as error:  # The response deliberately avoids leaking network or token details.
+            self.home_assistant_error(error)
+
+    def post_aircon(self) -> None:
+        config = load_config()
+        if not config:
+            self.send_json(409, {"error": "Home Assistant is not connected"})
+            return
+        try:
+            changes = aircon_changes(self.read_json())
+            # Setpoint and fan first, so turning on starts at the new settings.
+            if "setpoint" in changes:
+                home_assistant_request(config, "/api/services/climate/set_temperature", {"entity_id": AIRCON, "temperature": changes["setpoint"]})
+            if "fan" in changes:
+                home_assistant_request(config, "/api/services/climate/set_fan_mode", {"entity_id": AIRCON, "fan_mode": changes["fan"]})
+            if "mode" in changes:
+                home_assistant_request(config, "/api/services/climate/set_hvac_mode", {"entity_id": AIRCON, "hvac_mode": changes["mode"]})
+            self.send_json(200, {"ok": True, "aircon": changes})
+        except ValueError as error:
+            self.send_json(400, {"error": str(error)})
+        except Exception as error:
+            self.home_assistant_error(error)
+
     def get_car(self, query: str) -> None:
         config = load_config()
         if not config:
@@ -2350,6 +2439,7 @@ class CannvasHandler(SimpleHTTPRequestHandler):
         "/api/sun": get_sun,
         "/api/car": get_car,
         "/api/lights": get_lights,
+        "/api/aircon": get_aircon,
         "/api/car/history": get_car_history,
         "/api/home-assistant/status": get_home_assistant_status,
         "/api/home-assistant/entity": get_home_assistant_entity,
@@ -2373,6 +2463,7 @@ class CannvasHandler(SimpleHTTPRequestHandler):
         "/api/retic/schedule": post_retic_schedule,
         "/api/car/mode": post_car_mode,
         "/api/lights/power": post_lights_power,
+        "/api/aircon": post_aircon,
         "/api/lights/restart": post_lights_restart,
         "/api/lights/schedule": post_lights_schedule,
         "/api/car/settings": post_car_settings,

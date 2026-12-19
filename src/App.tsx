@@ -1,5 +1,6 @@
 import { lazy, type PointerEvent as ReactPointerEvent, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import {
+  AirVent,
   Bot,
   CalendarDays,
   Cctv,
@@ -31,6 +32,7 @@ import { KioskInventoryApp } from "./apps/KioskInventoryApp";
 import { ReticApp } from "./apps/ReticApp";
 import { SammyCamApp } from "./apps/SammyCamApp";
 import { SammyTabletTickerApp } from "./apps/SammyTabletTickerApp";
+import { AirconApp } from "./apps/AirconApp";
 import { CarApp } from "./apps/CarApp";
 import { LightsApp } from "./apps/LightsApp";
 import { SolarApp } from "./apps/SolarApp";
@@ -67,6 +69,7 @@ type AppId =
   | "weather"
   | "solar"
   | "car"
+  | "aircon"
   | "lights"
   | "retic"
   | "vacuum"
@@ -89,6 +92,7 @@ const allApps = [
   { id: "retic" as const, label: "Retic", description: "Water the garden", icon: Droplets },
   { id: "solar" as const, label: "Solar", description: "Power right now and today", icon: Sun },
   { id: "car" as const, label: "Car", description: "Battery and charging", icon: Car },
+  { id: "aircon" as const, label: "Aircon", description: "Cool or heat the house", icon: AirVent },
   { id: "lights" as const, label: "Lights", description: "Christmas lights outside", icon: Sparkles },
   { id: "sammy-tablets" as const, label: "Sammy", description: "Tablet schedule", icon: Dog },
   { id: "sammy-cam" as const, label: "Sammy Cam", description: "Live view and last night", icon: Cctv },
@@ -308,6 +312,7 @@ export function App() {
               {activeApp === "weather" && <WeatherApp />}
               {activeApp === "solar" && <SolarApp />}
               {activeApp === "car" && <CarApp />}
+              {activeApp === "aircon" && <AirconApp />}
               {activeApp === "lights" && <LightsApp />}
               {activeApp === "retic" && <ReticApp />}
               {activeApp === "vacuum" && <VacuumApp />}

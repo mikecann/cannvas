@@ -4,12 +4,13 @@
 // way Home Assistant would, and switches on it (homeAssistantDown, hold,
 // failNext...) make the awkward cases happen on demand.
 import type { Page, Request, Route } from "@playwright/test";
+import type { AirconStatus } from "../../src/lib/aircon";
 import type { CarStatus } from "../../src/lib/car";
 import type { HomeAssistantEntity, NetworkStatus } from "../../src/lib/homeAssistant";
 import type { LightsStatus } from "../../src/lib/lights";
 import type { ReticScheduleDraft, ReticStatus } from "../../src/lib/retic";
 import type { SolarStatus } from "../../src/lib/solar";
-import { car, carHistory, homeEntities, LIVING_ROOM_LIGHTS, lightStrings, lights, network, RETIC_RAIN, retic, reticRuns, solar, SUN } from "./fixtures";
+import { aircon, car, carHistory, homeEntities, LIVING_ROOM_LIGHTS, lightStrings, lights, network, RETIC_RAIN, retic, reticRuns, solar, SUN } from "./fixtures";
 
 type Body = Record<string, unknown>;
 type Reply = { status: number; json?: unknown; text?: string; contentType?: string };
@@ -26,7 +27,7 @@ const HOME_ASSISTANT_DOWN: Reply = { status: 502, json: { error: "Home Assistant
 const ok = (json: unknown = { ok: true }): Reply => ({ status: 200, json });
 
 // Paths that need Home Assistant on the real server, so they fail while it's down.
-const NEEDS_HOME_ASSISTANT = /^\/api\/(home-assistant\/(status|entity|action)|lights(\/(power|schedule))?|car(\/.*)?|retic(\/(?!rain).*)?|sun|solar|vacuum|doorbell\/ding)$/;
+const NEEDS_HOME_ASSISTANT = /^\/api\/(home-assistant\/(status|entity|action)|lights(\/(power|schedule))?|aircon|car(\/.*)?|retic(\/(?!rain).*)?|sun|solar|vacuum|doorbell\/ding)$/;
 
 // A tile for Leaflet maps and a stand-in for Yr's forecast picture.
 const GREY_PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN48uTJfwAJTAPrz9kXJAAAAABJRU5ErkJggg==", "base64");
@@ -39,6 +40,7 @@ export class FakeHouse {
   lightsPlugStuck = false;
   entities: Map<string, HomeAssistantEntity>;
   lights: LightsStatus = lights();
+  aircon: AirconStatus = aircon();
   car: CarStatus = car();
   retic: ReticStatus = retic();
   solar: SolarStatus = solar();
@@ -179,6 +181,12 @@ export class FakeHouse {
         if (schedule) this.lights = { ...this.lights, schedule: { ...schedule, ...pick(body, ["onAt", "onTime", "offTime"]) } };
         return ok({ ok: true, schedule: body });
       }
+      case "GET /api/aircon":
+        return ok(this.aircon);
+      case "POST /api/aircon":
+        this.aircon = { ...this.aircon, ...pick(body, ["mode", "setpoint", "fan"]) };
+        this.aircon.compressor = this.aircon.mode === "cool" || this.aircon.mode === "heat";
+        return ok({ ok: true, aircon: body });
       case "POST /api/lights/restart":
         return ok({ ok: true, string: body.string });
       case "GET /api/car":
