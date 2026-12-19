@@ -1,0 +1,24 @@
+# What the ducted Daikin is drawing, worked out from the Solis meter. There's
+# no meter on the aircon itself.
+#
+# The aircon is the only big load on phase L3 (measured 19 Dec 2026: L3 sits at
+# ~0.15 kW with it off, ~0.5-0.65 kW with the fan, ~6.5-6.8 kW cooling flat
+# out). The 3-phase Solis feeds a third of its PV into each phase, so
+# L3's load = PV / 3 - what L3 sends to the grid (positive = export).
+#
+# Copy to /config/packages on the Home Assistant Pi, then run template.reload.
+template:
+  - sensor:
+      - name: Aircon power
+        unique_id: aircon_power_estimated
+        unit_of_measurement: kW
+        device_class: power
+        state_class: measurement
+        availability: >
+          {{ has_value('climate.aircon') and has_value('sensor.solis_pv_power') and has_value('sensor.solis_grid_l3_power') }}
+        state: >
+          {% if is_state('climate.aircon', 'off') %}0
+          {% else %}
+            {% set l3 = states('sensor.solis_pv_power') | float / 3 - states('sensor.solis_grid_l3_power') | float %}
+            {{ [l3 - 0.15, 0] | max | round(2) }}
+          {% endif %}
