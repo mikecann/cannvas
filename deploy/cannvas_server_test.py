@@ -114,6 +114,8 @@ def fake_states() -> list[dict]:
         {"entity_id": "sensor.aircon_room_temperature", "state": "26.89063"},
         {"entity_id": "sensor.outside_temperature", "state": "31.5"},
         {"entity_id": "binary_sensor.aircon_compressor_operating", "state": "on"},
+        {"entity_id": "sensor.aircon_power", "state": "3.1"},
+        {"entity_id": "sensor.solis_house_load_power", "state": "5.3"},
         {"entity_id": "input_datetime.aircon_off_at", "state": "2026-12-20 15:40:00", "attributes": {"timestamp": 1797752400.0}},
         {"entity_id": "automation.aircon_turn_off_when_the_timer_runs_out", "state": "on", "attributes": {"last_triggered": "2026-12-19T05:00:00+00:00"}},
     ]
@@ -1328,6 +1330,39 @@ class CannvasServerTest(unittest.TestCase):
             response, _ = self.post_json("/api/aircon", body)
             self.assertEqual(response.status, 400, body)
         self.assertEqual(FakeUpstream.posts, [])
+
+    def test_aircon_power_adds_up_the_forecast_and_finds_the_price(self) -> None:
+        self.connect_home_assistant()
+        original = self.module.home_assistant_ws
+        self.addCleanup(setattr, self.module, "home_assistant_ws", original)
+        self.module._AIRCON_FORECAST_CACHE.update(url=None, fetched_at=float("-inf"), value=None)
+        self.module.home_assistant_ws = lambda config, commands, timeout=10: [
+            {"east": {"wh_hours": {"2026-12-20T14:00:00+08:00": 2800, "2026-12-20T13:00:00+08:00": 7000}},
+             "west": {"wh_hours": {"2026-12-20T14:00:00+08:00": 2600, "2026-12-20T13:00:00+08:00": 4600}}},
+            {"energy_sources": [{"type": "solar"}, {"type": "grid", "number_energy_price": 0.332621}]},
+        ]
+        response, body = self.request("GET", "/api/aircon/power")
+        self.assertEqual(response.status, 200)
+        power = json.loads(body)
+        # Both arrays added up, sorted, and capped at what the inverter can give.
+        self.assertEqual(power["forecast"], [{"at": "2026-12-20T13:00:00+08:00", "kw": 8.0}, {"at": "2026-12-20T14:00:00+08:00", "kw": 5.4}])
+        self.assertEqual(power["price"], 0.332621)
+        # The house without the aircon (3.1) and the car (1.7124).
+        self.assertEqual((power["solarKw"], power["houseKw"], power["carKw"], power["airconKw"]), (3.45, 0.488, 1.712, 3.1))
+
+    def test_aircon_power_still_answers_without_a_forecast(self) -> None:
+        self.connect_home_assistant()
+        original = self.module.home_assistant_ws
+        self.addCleanup(setattr, self.module, "home_assistant_ws", original)
+        self.module._AIRCON_FORECAST_CACHE.update(url=None, fetched_at=float("-inf"), value=None)
+
+        def broken(config, commands, timeout=10):
+            raise ConnectionError("no websocket")
+
+        self.module.home_assistant_ws = broken
+        _, body = self.request("GET", "/api/aircon/power")
+        power = json.loads(body)
+        self.assertEqual((power["forecast"], power["price"]), ([], 0.3326))
 
     def test_lights_report_each_string(self) -> None:
         self.connect_home_assistant()

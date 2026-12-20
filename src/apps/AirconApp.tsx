@@ -1,6 +1,9 @@
 import { Droplets, Fan, Flame, LoaderCircle, Minus, Plus, Snowflake } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DialogBackdrop } from "../components/DialogBackdrop";
+import { type AirconPower, drawKw, estimateRun, estimateText, forecastEnd, sunCoversUntil } from "../lib/airconPower";
+import { useAirconPower } from "../lib/useAirconPower";
+import { AirconSunChart } from "./AirconSunChart";
 import { errorText, readJsonResponse } from "../lib/http";
 import { useMinuteClock } from "../lib/useMinuteClock";
 import {
@@ -21,18 +24,53 @@ import {
 
 // The ducted Daikin in the roof, through the Faikin. Turning it on asks how
 // long for; Home Assistant turns it off when the time's up.
+const VIEW_KEY = "cannvas-aircon-view";
+type View = "simple" | "power";
+
+function readView(): View {
+  try {
+    return localStorage.getItem(VIEW_KEY) === "power" ? "power" : "simple";
+  } catch {
+    return "simple";
+  }
+}
+
 export function AirconApp() {
   const aircon = useAircon(5000);
   const status = aircon.state.kind === "ready" ? aircon.state.aircon : null;
+  // Power adds the spare sun chart and what each run would cost. Remembered.
+  const [view, setView] = useState<View>(readView);
+  const powerState = useAirconPower(30_000, view === "power" && Boolean(status?.available));
+  const power = view === "power" && powerState.kind === "ready" && powerState.power.configured ? powerState.power : null;
+
+  function choose(next: View) {
+    setView(next);
+    try {
+      localStorage.setItem(VIEW_KEY, next);
+    } catch {
+      // Private storage full or off: it just won't be remembered.
+    }
+  }
 
   return (
     <section className="aircon-app">
-      <h1>Aircon</h1>
+      <div className="aircon-head">
+        <h1>Aircon</h1>
+        <div className="aircon-view" role="radiogroup" aria-label="View">
+          {(["simple", "power"] as const).map((option) => (
+            <button key={option} type="button" role="radio" aria-checked={view === option} className={view === option ? "is-current" : ""} onClick={() => choose(option)}>
+              {option === "simple" ? "Simple" : "Power"}
+            </button>
+          ))}
+        </div>
+      </div>
       {aircon.state.kind === "loading" && <div className="car-message">Checking the aircon…</div>}
       {aircon.state.kind === "error" && <div className="car-message">{aircon.state.message}</div>}
       {status && !status.configured && <div className="car-message">Connect Home Assistant in Home controls to see the aircon.</div>}
       {status?.configured && !status.available && <div className="car-message">Can't reach the aircon. The Faikin in the roof may be offline.</div>}
-      {status?.configured && status.available && <AirconControls aircon={status} refresh={aircon.refresh} />}
+      {status?.configured && status.available && (
+        <AirconControls aircon={status} refresh={aircon.refresh} power={power} powerError={view === "power" && powerState.kind === "error" ? powerState.message : null} />
+      )}
     </section>
   );
 }
@@ -59,6 +97,7 @@ const FANS: { fan: AirconFan; label: string }[] = [
   { fan: "high", label: "High" },
 ];
 const RUNNING: Record<AirconMode, string> = { off: "Off", cool: "Cooling", dry: "Drying", heat: "Heating", fan_only: "Fan only" };
+const RUN_NAME: Record<OnMode, string> = { cool: "Cooling", dry: "Drying", heat: "Heating", fan_only: "Fan only" };
 const FOR_HOW_LONG: Record<OnMode, string> = { cool: "Cool for how long?", dry: "Dry for how long?", heat: "Heat for how long?", fan_only: "Fan for how long?" };
 
 type Shown = Omit<AirconChanges, "timerMinutes">;
@@ -67,7 +106,15 @@ function degrees(value: number | null | undefined) {
   return value == null ? "–" : `${Math.round(value)}°`;
 }
 
-function AirconControls({ aircon, refresh }: { aircon: AirconStatus; refresh: () => void | Promise<void> }) {
+type ControlsProps = {
+  aircon: AirconStatus;
+  refresh: () => void | Promise<void>;
+  /** Set in the Power view. */
+  power: AirconPower | null;
+  powerError: string | null;
+};
+
+function AirconControls({ aircon, refresh, power, powerError }: ControlsProps) {
   // Changes not yet read back from Home Assistant, shown straight away.
   const [draft, setDraft] = useState<Shown>({});
   const [saving, setSaving] = useState(false);
@@ -106,7 +153,11 @@ function AirconControls({ aircon, refresh }: { aircon: AirconStatus; refresh: ()
   function change(next: AirconChanges, delay = 0) {
     setError(null);
     const { timerMinutes, ...shownPart } = next;
-    const merged = { ...latest.current, ...shownPart };
+    // Earlier changes Home Assistant has since reported are done with, so they
+    // can't hide a later change made elsewhere (the timer, the wall controller).
+    const reportedNow: Shown = { mode: current.current.mode ?? undefined, setpoint: current.current.setpoint ?? undefined, fan: current.current.fan ?? undefined };
+    const stillUnsaved = Object.fromEntries(Object.entries(latest.current).filter(([key, value]) => reportedNow[key as keyof Shown] !== value));
+    const merged = { ...stillUnsaved, ...shownPart };
     latest.current = merged;
     // Only what hasn't been sent yet goes, so an earlier change isn't sent again.
     const toSend = { ...unsent.current, ...next };
@@ -233,6 +284,9 @@ function AirconControls({ aircon, refresh }: { aircon: AirconStatus; refresh: ()
         )}
       </div>
 
+      {power && <AirconSunCard power={power} mode={chosenMode} running={on} now={now} />}
+      {!power && powerError && <div className="car-message">{powerError}</div>}
+
       <div className={`aircon-setpoint${mode === "fan_only" ? " is-muted" : ""}`}>
         <span>{mode === "fan_only" ? "Fan only ignores the temperature" : "Set to"}</span>
         <div className="aircon-setpoint-row">
@@ -277,17 +331,63 @@ function AirconControls({ aircon, refresh }: { aircon: AirconStatus; refresh: ()
           <section className="aircon-how-long" role="dialog" aria-modal="true" aria-labelledby="aircon-how-long-title">
             <h2 id="aircon-how-long-title">{asking === "turn-on" ? FOR_HOW_LONG[chosenMode] : "Turn off in"}</h2>
             <div className="aircon-how-long-grid">
-              {AIRCON_TIMER_HOURS.map((hours) => (
-                <button key={hours} type="button" onClick={() => chooseHowLong(hours * HOUR_MINUTES)}>
-                  {hours}<small>{hours === 1 ? "hour" : "hours"}</small>
+              {AIRCON_TIMER_HOURS.map((hours) => {
+                const estimate = power ? estimateText(estimateRun(power, drawKw(power, chosenMode), hours, now)) : null;
+                return (
+                  <button key={hours} type="button" className={estimate ? "has-estimate" : undefined} onClick={() => chooseHowLong(hours * HOUR_MINUTES)}>
+                    <span>{hours}<small>{hours === 1 ? "hour" : "hours"}</small></span>
+                    {estimate && <em><span>{estimate.total}</span><span className={estimate.fromGrid ? "grid" : "sun"}>{estimate.grid}</span></em>}
+                  </button>
+                );
+              })}
+              {asking === "turn-on" && (
+                <button type="button" className="is-wide" onClick={() => chooseHowLong(0)}>
+                  Until I turn it off{power && <em>{drawKw(power, chosenMode)} kW while it runs flat out</em>}
                 </button>
-              ))}
-              {asking === "turn-on" && <button type="button" className="is-wide" onClick={() => chooseHowLong(0)}>Until I turn it off</button>}
+              )}
             </div>
+            {power && <p className="aircon-how-long-note">Worst case: it uses less once the house is at {setpoint == null ? "the set temperature" : `${Math.round(setpoint)}°`}. Grid power at {Math.round((power.price ?? 0) * 100)}c a kWh.</p>}
             <button type="button" className="button secondary" onClick={() => setAsking(null)}>Cancel</button>
           </section>
         </DialogBackdrop>
       )}
     </>
+  );
+}
+
+function AirconSunCard({ power, mode, running, now }: { power: AirconPower; mode: OnMode; running: boolean; now: number }) {
+  const kw = drawKw(power, mode);
+  const name = RUN_NAME[mode];
+  const sunGone = forecastEnd(power, now) <= now;
+  const until = sunCoversUntil(power, kw, now);
+  let verdict: string;
+  let good: boolean;
+  if (sunGone) {
+    verdict = `No sun left today, so ${name.toLowerCase()} runs on the grid.`;
+    good = false;
+  } else if (until > now) {
+    verdict = `${name} runs on the spare sun until about ${clockText(new Date(until))}.`;
+    good = true;
+  } else {
+    verdict = `${name} needs more than the spare sun right now.`;
+    good = false;
+  }
+  let detail: string | null = null;
+  if (!good && !sunGone && mode !== "fan_only") {
+    const fanUntil = sunCoversUntil(power, drawKw(power, "fan_only"), now);
+    if (fanUntil > now) detail = `Fan only (${drawKw(power, "fan_only")} kW) runs on the sun until about ${clockText(new Date(fanUntil))}.`;
+  }
+  const using = running && power.airconKw != null ? `Using ${power.airconKw.toFixed(1)} kW right now` : null;
+
+  return (
+    <div className="aircon-sun">
+      <h2>Spare sun for the rest of the day</h2>
+      <span className="aircon-sun-note">What the panels can give, minus the house{power.carKw ? " and the car" : ""}{using ? ` · ${using}` : ""}</span>
+      {!sunGone && <AirconSunChart power={power} kw={kw} label={name} now={now} />}
+      <div className={`aircon-verdict${good ? " is-good" : ""}`}>
+        {verdict}
+        {detail && <small>{detail}</small>}
+      </div>
+    </div>
   );
 }

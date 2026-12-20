@@ -23,6 +23,8 @@ type StartOptions = {
   convex?: Partial<Omit<FakeConvexSeed, "deviceToken">>;
   /** Whiteboards already drawn on this screen, by date. */
   boards?: Record<string, Stroke[]>;
+  /** Start the page's clock here instead of NOW. */
+  time?: Date;
 };
 
 export type Cannvas = {
@@ -45,7 +47,8 @@ export async function startCannvas(page: Page, options: StartOptions = {}): Prom
   page.on("pageerror", (error) => pageErrors.push(error.message));
 
   // Time moves on from NOW as normal; a flow can jump ahead with page.clock.
-  await page.clock.install({ time: NOW });
+  await page.clock.install({ time: options.time ?? NOW });
+  if (options.time) house.pageTime = options.time.getTime();
   await house.install(page, new URL(baseURL).origin);
   const seed: FakeConvexSeed = {
     deviceToken: DEVICE_TOKEN,

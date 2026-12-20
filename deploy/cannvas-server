@@ -10,12 +10,15 @@ from __future__ import annotations
 
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from http.cookiejar import CookieJar
+import base64
 import json
 import math
 import os
 from pathlib import Path
 import re
+import socket
 import ssl
+import struct
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -221,6 +224,78 @@ def home_assistant_call(config: dict[str, str], path: str, payload: dict[str, An
 
 def home_assistant_request(config: dict[str, str], path: str, payload: dict[str, Any] | None = None, timeout: float = 8) -> Any:
     return home_assistant_call(config, path, payload, timeout)[0]
+
+
+def home_assistant_ws(config: dict[str, str], commands: list[dict[str, Any]], timeout: float = 10) -> list[Any]:
+    """Runs websocket-only commands (the solar forecast, energy settings) and
+    returns each one's result. Tests swap this out."""
+    url = urlparse(config["url"])
+    secure = url.scheme == "https"
+    host = url.hostname or ""
+    raw = socket.create_connection((host, url.port or (443 if secure else 80)), timeout)
+    sock = ssl.create_default_context().wrap_socket(raw, server_hostname=host) if secure else raw
+    with sock:
+        key = base64.b64encode(os.urandom(16)).decode()
+        sock.sendall((f"GET {url.path.rstrip('/')}/api/websocket HTTP/1.1\r\nHost: {url.netloc}\r\nUpgrade: websocket\r\n"
+                      f"Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n").encode())
+        buffer = b""
+
+        def read(size: int) -> bytes:
+            nonlocal buffer
+            while len(buffer) < size:
+                chunk = sock.recv(65536)
+                if not chunk:
+                    raise ConnectionError("Home Assistant closed the connection")
+                buffer += chunk
+            out, buffer = buffer[:size], buffer[size:]
+            return out
+
+        while b"\r\n\r\n" not in buffer:
+            chunk = sock.recv(4096)
+            if not chunk:
+                raise ConnectionError("Home Assistant closed the connection")
+            buffer += chunk
+        head, buffer = buffer.split(b"\r\n\r\n", 1)
+        if b" 101 " not in head.split(b"\r\n", 1)[0]:
+            raise ConnectionError("Home Assistant refused the websocket")
+
+        def send(message: dict[str, Any]) -> None:
+            data = json.dumps(message).encode()
+            mask = os.urandom(4)
+            if len(data) < 126:
+                header = bytes([0x81, 0x80 | len(data)])
+            elif len(data) < 65536:
+                header = bytes([0x81, 0x80 | 126]) + struct.pack(">H", len(data))
+            else:
+                header = bytes([0x81, 0x80 | 127]) + struct.pack(">Q", len(data))
+            sock.sendall(header + mask + bytes(byte ^ mask[i % 4] for i, byte in enumerate(data)))
+
+        def receive() -> dict[str, Any]:
+            data = b""
+            while True:
+                first, second = read(2)
+                size = second & 0x7F
+                if size == 126:
+                    size = struct.unpack(">H", read(2))[0]
+                elif size == 127:
+                    size = struct.unpack(">Q", read(8))[0]
+                data += read(size)
+                if first & 0x80:
+                    return json.loads(data)
+
+        receive()
+        send({"type": "auth", "access_token": config["token"]})
+        if receive().get("type") != "auth_ok":
+            raise PermissionError("Home Assistant refused the token")
+        results = []
+        for number_, command in enumerate(commands, 1):
+            send({**command, "id": number_})
+            while True:
+                message = receive()
+                if message.get("id") == number_ and message.get("type") == "result":
+                    results.append(message.get("result") if message.get("success") else None)
+                    break
+        return results
 
 
 def home_assistant_image(config: dict[str, str], path: str, timeout: float = 10) -> tuple[bytes, str]:
@@ -1543,6 +1618,84 @@ def aircon_changes(body: dict[str, Any]) -> dict[str, Any]:
     return changes
 
 
+# The aircon page's power view: where the sun is going now, the spare sun
+# forecast for the rest of the day, and the price of grid power, so the page
+# can say how much a run would take from the grid. Measured 19 Dec 2026:
+# cooling or heating flat out draws about 6.5 kW, the fan alone about 0.6 kW.
+AIRCON_POWER = "sensor.aircon_power"
+AIRCON_FULL_KW = 6.5
+AIRCON_FAN_KW = 0.6
+SOLAR_NOW = "sensor.power_production_now"
+HOUSE_LOAD = "sensor.solis_house_load_power"
+CAR_CHARGER_POWER = "sensor.car_charger_current_consumption"
+# The Solis can't give more than this, whatever the panels could make.
+SOLAR_INVERTER_KW = 8.0
+# Synergy's A1 rate, if Home Assistant's energy settings don't have one.
+DEFAULT_GRID_PRICE = 0.3326
+AIRCON_FORECAST_TTL = 600
+_AIRCON_FORECAST_LOCK = Lock()
+_AIRCON_FORECAST_CACHE: dict[str, Any] = {"url": None, "fetched_at": float("-inf"), "value": None}
+
+
+def aircon_forecast(config: dict[str, str]) -> dict[str, Any]:
+    """Forecast.Solar's hourly forecast (all arrays added up) and the grid
+    price, from Home Assistant's websocket API. Kept for 10 minutes."""
+    with _AIRCON_FORECAST_LOCK:
+        cache = _AIRCON_FORECAST_CACHE
+        if cache["url"] == config["url"] and time.monotonic() - cache["fetched_at"] < AIRCON_FORECAST_TTL and cache["value"]:
+            return cache["value"]
+        forecast_result, prefs = home_assistant_ws(config, [{"type": "energy/solar_forecast"}, {"type": "energy/get_prefs"}])
+        hours: dict[str, float] = {}
+        for entry in (forecast_result or {}).values():
+            wh_hours = entry.get("wh_hours") if isinstance(entry, dict) else None
+            for at, wh in (wh_hours or {}).items():
+                value = number(wh)
+                if value is not None:
+                    hours[at] = hours.get(at, 0.0) + value
+        price = None
+        for source in (prefs or {}).get("energy_sources") or []:
+            if isinstance(source, dict) and source.get("type") == "grid":
+                price = number(source.get("number_energy_price"))
+        value = {
+            "hours": [{"at": at, "kw": round(min(kwh / 1000, SOLAR_INVERTER_KW), 3)} for at, kwh in sorted(hours.items(), key=lambda item: parse_time(item[0]))],
+            "price": price if price and price > 0 else DEFAULT_GRID_PRICE,
+        }
+        cache.update(url=config["url"], fetched_at=time.monotonic(), value=value)
+        return value
+
+
+def aircon_power_status(config: dict[str, str]) -> dict[str, Any]:
+    wanted = {AIRCON_POWER, SOLAR_NOW, HOUSE_LOAD, CAR_CHARGER_POWER}
+    states = {
+        entity["entity_id"]: entity
+        for entity in home_assistant_request(config, "/api/states", timeout=SOLAR_STATES_TIMEOUT) or []
+        if isinstance(entity, dict) and entity.get("entity_id") in wanted
+    }
+    reading = lambda entity_id: number((states.get(entity_id) or {}).get("state"))
+    solar_w = reading(SOLAR_NOW)
+    house = reading(HOUSE_LOAD)
+    car_w = reading(CAR_CHARGER_POWER)
+    aircon = reading(AIRCON_POWER)
+    car = (car_w or 0) / 1000
+    try:
+        forecast = aircon_forecast(config)
+    except Exception as error:  # The rest of the page still works without it.
+        print(f"cannvas server: solar forecast failed: {type(error).__name__}", file=sys.stderr)
+        forecast = {"hours": [], "price": DEFAULT_GRID_PRICE}
+    return {
+        "configured": True,
+        "solarKw": None if solar_w is None else round(min(solar_w / 1000, SOLAR_INVERTER_KW), 3),
+        # Everything but the aircon and the car.
+        "houseKw": None if house is None else round(max(house - (aircon or 0) - car, 0), 3),
+        "carKw": round(car, 3),
+        "airconKw": aircon,
+        "fullKw": AIRCON_FULL_KW,
+        "fanKw": AIRCON_FAN_KW,
+        "price": forecast["price"],
+        "forecast": forecast["hours"],
+    }
+
+
 # The car page's graphs: the battery over the last day, and how much went into
 # the car each day this week, split into sun and grid. The plug's power sensor
 # updates every ~20 s while charging, so past days are worked out once and kept.
@@ -2134,6 +2287,16 @@ class CannvasHandler(SimpleHTTPRequestHandler):
         except Exception as error:  # The response deliberately avoids leaking network or token details.
             self.home_assistant_error(error)
 
+    def get_aircon_power(self, query: str) -> None:
+        config = load_config()
+        if not config:
+            self.send_json(200, {"configured": False})
+            return
+        try:
+            self.send_json(200, aircon_power_status(config))
+        except Exception as error:  # The response deliberately avoids leaking network or token details.
+            self.home_assistant_error(error)
+
     def post_aircon(self) -> None:
         config = load_config()
         if not config:
@@ -2473,6 +2636,7 @@ class CannvasHandler(SimpleHTTPRequestHandler):
         "/api/car": get_car,
         "/api/lights": get_lights,
         "/api/aircon": get_aircon,
+        "/api/aircon/power": get_aircon_power,
         "/api/car/history": get_car_history,
         "/api/home-assistant/status": get_home_assistant_status,
         "/api/home-assistant/entity": get_home_assistant_entity,
