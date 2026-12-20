@@ -1464,6 +1464,13 @@ AIRCON = "climate.aircon"
 AIRCON_INSIDE = "sensor.aircon_room_temperature"
 AIRCON_OUTSIDE = "sensor.outside_temperature"
 AIRCON_COMPRESSOR = "binary_sensor.aircon_compressor_operating"
+# The wall's timer: Home Assistant's aircon.yaml turns it off at this time.
+AIRCON_OFF_AT = "input_datetime.aircon_off_at"
+AIRCON_TIMER = "automation.aircon_turn_off_when_the_timer_runs_out"
+# Up to 12 hours, a minute at a time.
+AIRCON_TIMER_MAX_MINUTES = 12 * 60
+# How long the page says the timer turned it off.
+AIRCON_TIMER_NOTE_FOR = timedelta(hours=6)
 AIRCON_MODES = ("off", "cool", "dry", "heat", "fan_only")
 AIRCON_FANS = ("low", "medium", "high")
 # What the Faikin accepts, in whole degrees.
@@ -1471,8 +1478,16 @@ AIRCON_MIN_TEMP = 16
 AIRCON_MAX_TEMP = 32
 
 
-def aircon_status(config: dict[str, str]) -> dict[str, Any]:
-    wanted = {AIRCON, AIRCON_INSIDE, AIRCON_OUTSIDE, AIRCON_COMPRESSOR}
+def aircon_timestamp(value: Any) -> datetime | None:
+    try:
+        return parse_time(str(value)) if value else None
+    except ValueError:
+        return None
+
+
+def aircon_status(config: dict[str, str], now: datetime | None = None) -> dict[str, Any]:
+    now = now or datetime.now(timezone.utc)
+    wanted = {AIRCON, AIRCON_INSIDE, AIRCON_OUTSIDE, AIRCON_COMPRESSOR, AIRCON_OFF_AT, AIRCON_TIMER}
     states = {
         entity["entity_id"]: entity
         for entity in home_assistant_request(config, "/api/states", timeout=SOLAR_STATES_TIMEOUT) or []
@@ -1483,6 +1498,12 @@ def aircon_status(config: dict[str, str]) -> dict[str, Any]:
     mode = known_state(climate)
     fan = attributes.get("fan_mode")
     inside = number((states.get(AIRCON_INSIDE) or {}).get("state"))
+    # A time already passed means no timer: Home Assistant clears it to 1970.
+    off_at_attributes = (states.get(AIRCON_OFF_AT) or {}).get("attributes") or {}
+    off_at_stamp = number(off_at_attributes.get("timestamp") if isinstance(off_at_attributes, dict) else None)
+    off_at = datetime.fromtimestamp(off_at_stamp, timezone.utc) if off_at_stamp else None
+    timer_attributes = (states.get(AIRCON_TIMER) or {}).get("attributes") or {}
+    timer_ran = aircon_timestamp(timer_attributes.get("last_triggered") if isinstance(timer_attributes, dict) else None)
     return {
         "configured": True,
         "available": mode in AIRCON_MODES,
@@ -1492,6 +1513,8 @@ def aircon_status(config: dict[str, str]) -> dict[str, Any]:
         "inside": inside if inside is not None else number(attributes.get("current_temperature")),
         "outside": number((states.get(AIRCON_OUTSIDE) or {}).get("state")),
         "compressor": on_off(states.get(AIRCON_COMPRESSOR) or {}),
+        "offAt": off_at.isoformat() if off_at and off_at > now and mode not in {None, "off"} else None,
+        "timerEndedAt": timer_ran.isoformat() if timer_ran and mode == "off" and now - timer_ran < AIRCON_TIMER_NOTE_FOR else None,
     }
 
 
@@ -1510,6 +1533,11 @@ def aircon_changes(body: dict[str, Any]) -> dict[str, Any]:
         if body["fan"] not in AIRCON_FANS:
             raise ValueError("fan is low, medium or high")
         changes["fan"] = body["fan"]
+    if "timerMinutes" in body:
+        value = body["timerMinutes"]
+        if type(value) is not int or not 0 <= value <= AIRCON_TIMER_MAX_MINUTES:
+            raise ValueError(f"timerMinutes is a whole number from 0 (no timer) to {AIRCON_TIMER_MAX_MINUTES}")
+        changes["timerMinutes"] = value
     if not changes:
         raise ValueError("Nothing to change")
     return changes
@@ -2113,11 +2141,16 @@ class CannvasHandler(SimpleHTTPRequestHandler):
             return
         try:
             changes = aircon_changes(self.read_json())
-            # Setpoint and fan first, so turning on starts at the new settings.
+            # Settings and the timer first, so turning on starts with them.
             if "setpoint" in changes:
                 home_assistant_request(config, "/api/services/climate/set_temperature", {"entity_id": AIRCON, "temperature": changes["setpoint"]})
             if "fan" in changes:
                 home_assistant_request(config, "/api/services/climate/set_fan_mode", {"entity_id": AIRCON, "fan_mode": changes["fan"]})
+            if "timerMinutes" in changes:
+                minutes = changes["timerMinutes"]
+                # 0 clears it: Home Assistant's own "turned off" automation uses 1970 too.
+                stamp = int(time.time()) + minutes * 60 if minutes else 0
+                home_assistant_request(config, "/api/services/input_datetime/set_datetime", {"entity_id": AIRCON_OFF_AT, "timestamp": stamp})
             if "mode" in changes:
                 home_assistant_request(config, "/api/services/climate/set_hvac_mode", {"entity_id": AIRCON, "hvac_mode": changes["mode"]})
             self.send_json(200, {"ok": True, "aircon": changes})

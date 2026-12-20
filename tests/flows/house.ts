@@ -10,7 +10,7 @@ import type { HomeAssistantEntity, NetworkStatus } from "../../src/lib/homeAssis
 import type { LightsStatus } from "../../src/lib/lights";
 import type { ReticScheduleDraft, ReticStatus } from "../../src/lib/retic";
 import type { SolarStatus } from "../../src/lib/solar";
-import { aircon, car, carHistory, homeEntities, LIVING_ROOM_LIGHTS, lightStrings, lights, network, RETIC_RAIN, retic, reticRuns, solar, SUN } from "./fixtures";
+import { aircon, car, carHistory, NOW, homeEntities, LIVING_ROOM_LIGHTS, lightStrings, lights, network, RETIC_RAIN, retic, reticRuns, solar, SUN } from "./fixtures";
 
 type Body = Record<string, unknown>;
 type Reply = { status: number; json?: unknown; text?: string; contentType?: string };
@@ -41,6 +41,8 @@ export class FakeHouse {
   entities: Map<string, HomeAssistantEntity>;
   lights: LightsStatus = lights();
   aircon: AirconStatus = aircon();
+  /** The page's clock, for timers. Flows that jump ahead move it too. */
+  pageTime = new Date(NOW).getTime();
   car: CarStatus = car();
   retic: ReticStatus = retic();
   solar: SolarStatus = solar();
@@ -183,10 +185,15 @@ export class FakeHouse {
       }
       case "GET /api/aircon":
         return ok(this.aircon);
-      case "POST /api/aircon":
+      case "POST /api/aircon": {
         this.aircon = { ...this.aircon, ...pick(body, ["mode", "setpoint", "fan"]) };
         this.aircon.compressor = this.aircon.mode === "cool" || this.aircon.mode === "heat";
+        const minutes = typeof body.timerMinutes === "number" ? body.timerMinutes : undefined;
+        if (minutes !== undefined) this.aircon.offAt = minutes ? new Date(this.pageTime + minutes * 60_000).toISOString() : null;
+        // Home Assistant clears the timer whenever it turns off.
+        if (this.aircon.mode === "off") this.aircon.offAt = null;
         return ok({ ok: true, aircon: body });
+      }
       case "POST /api/lights/restart":
         return ok({ ok: true, string: body.string });
       case "GET /api/car":
