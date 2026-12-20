@@ -1403,7 +1403,7 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 
 /* Aircon: a thermostat for the ducted Daikin. */
 .aircon-app { height: 100%; padding: 36px 34px 22px; display: flex; flex-direction: column; gap: 18px; overflow-y: auto; background: var(--cream); }
-.aircon-app > h1 { font-size: 2.75rem; }
+
 .aircon-power, .aircon-setpoint, .aircon-options { border: 1px solid #e2dbd0; border-radius: 26px; background: var(--paper); box-shadow: 0 8px 22px rgba(64,53,38,.06); }
 .aircon-power { padding: 24px 26px; display: flex; flex-direction: column; gap: 18px; }
 .aircon-power-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
@@ -1447,3 +1447,30 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .aircon-choice button { flex: 1; height: 88px; display: inline-flex; align-items: center; justify-content: center; gap: 10px; border: 0; border-radius: 17px; color: var(--muted); background: none; font: inherit; font-size: 1.2rem; font-weight: 700; cursor: pointer; }
 .aircon-choice button svg { width: 24px; height: 24px; }
 .aircon-choice button.is-current { color: var(--paper); background: var(--ink); }
+.aircon-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.aircon-head h1 { font-size: 2.75rem; }
+.aircon-view { display: flex; padding: 5px; gap: 4px; border-radius: 18px; background: #e9e2d6; }
+.aircon-view button { height: 52px; padding: 0 22px; border: 0; border-radius: 14px; color: var(--muted); background: none; font: inherit; font-size: 1.05rem; font-weight: 700; cursor: pointer; }
+.aircon-view button.is-current { color: var(--paper); background: var(--ink); }
+.aircon-sun { padding: 24px 26px; display: flex; flex-direction: column; gap: 6px; border: 1px solid #e2dbd0; border-radius: 26px; background: var(--paper); box-shadow: 0 8px 22px rgba(64,53,38,.06); }
+.aircon-sun h2 { margin: 0; font: 700 1.9rem "Fraunces", serif; letter-spacing: -.02em; }
+.aircon-sun-note { color: var(--muted); font-size: 1rem; font-weight: 700; }
+.aircon-sun-chart { width: 100%; height: auto; margin-top: 10px; }
+.aircon-sun-chart text { fill: var(--muted); font: 700 15px "DM Sans", sans-serif; }
+.aircon-sun-chart .grid { stroke: #efe9df; }
+.aircon-sun-chart .spare-area { fill: #cde9df; }
+.aircon-sun-chart .spare-line { fill: none; stroke: var(--green); stroke-width: 3; stroke-linejoin: round; }
+.aircon-sun-chart .shortfall { fill: #f8e0d9; }
+.aircon-sun-chart .draw { stroke: var(--ink); stroke-width: 2; stroke-dasharray: 10 8; }
+.aircon-sun-chart .draw-label, .aircon-sun-chart .now-label { fill: var(--ink); font-weight: 800; font-size: 16px; }
+.aircon-verdict { margin-top: 10px; padding: 16px 18px; border-radius: 18px; color: #a8432f; background: #fff0ec; font-size: 1.2rem; font-weight: 700; line-height: 1.35; }
+.aircon-verdict.is-good { color: #11684f; background: #e7f4ef; }
+.aircon-verdict small { display: block; margin-top: 4px; color: var(--muted); font-size: .95rem; }
+.aircon-how-long-grid button.has-estimate { height: 170px; }
+.aircon-how-long-grid button > span { display: flex; flex-direction: column; align-items: center; gap: 4px; }
+.aircon-how-long-grid button em { margin-top: 8px; display: flex; flex-direction: column; align-items: center; gap: 2px; font: 700 .95rem/1.25 "DM Sans", sans-serif; font-style: normal; color: var(--muted); }
+.aircon-how-long-grid button em .grid { color: #a8432f; }
+.aircon-how-long-grid button em .sun { color: var(--green); }
+.aircon-how-long-grid button.is-wide em { margin-top: 4px; color: #cfc8bc; }
+.aircon-how-long-grid button.is-wide { flex-direction: column; }
+.aircon-how-long-note { margin: 0; color: var(--muted); font-size: 1rem; font-weight: 700; }

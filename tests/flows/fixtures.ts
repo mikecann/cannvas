@@ -4,6 +4,7 @@
 // evening; people, places and network devices are invented.
 import type { CalendarEvent, NewsHeadline, Todo } from "../../src/data/types";
 import type { AirconStatus } from "../../src/lib/aircon";
+import type { AirconPower } from "../../src/lib/airconPower";
 import type { CarHistory, CarStatus } from "../../src/lib/car";
 import type { HomeAssistantEntity, NetworkStatus } from "../../src/lib/homeAssistant";
 import type { LightsStatus } from "../../src/lib/lights";
@@ -62,6 +63,18 @@ export function lights(): LightsStatus {
 /** The Daikin, off on a warm afternoon. */
 export function aircon(): AirconStatus {
   return { configured: true, available: true, mode: "off", setpoint: 22, fan: "low", inside: 26.9, outside: 31.4, compressor: false, offAt: null, timerEndedAt: null };
+}
+
+/** 2pm on a clear December afternoon. */
+export const AFTERNOON = new Date("2026-12-01T14:00:00+08:00");
+
+/** The sun that afternoon: what Home Assistant forecast on 20 Dec 2026, with the car charging. */
+export function airconPower(): AirconPower {
+  const hour = (time: string, kw: number) => ({ at: new Date(`2026-12-01T${time}:00+08:00`).toISOString(), kw });
+  return {
+    configured: true, solarKw: 6.1, houseKw: 0.4, carKw: 1.8, airconKw: 0, fullKw: 6.5, fanKw: 0.6, price: 0.332621,
+    forecast: [hour("13:00", 8), hour("14:00", 5.4), hour("15:00", 4.2), hour("16:00", 3.1), hour("17:00", 2), hour("18:00", 1.1), hour("19:00", 0.1), hour("19:27", 0)],
+  };
 }
 
 /** The strings once the plug is on, as the real ones answered that night. */

@@ -5,12 +5,13 @@
 // failNext...) make the awkward cases happen on demand.
 import type { Page, Request, Route } from "@playwright/test";
 import type { AirconStatus } from "../../src/lib/aircon";
+import type { AirconPower } from "../../src/lib/airconPower";
 import type { CarStatus } from "../../src/lib/car";
 import type { HomeAssistantEntity, NetworkStatus } from "../../src/lib/homeAssistant";
 import type { LightsStatus } from "../../src/lib/lights";
 import type { ReticScheduleDraft, ReticStatus } from "../../src/lib/retic";
 import type { SolarStatus } from "../../src/lib/solar";
-import { aircon, car, carHistory, NOW, homeEntities, LIVING_ROOM_LIGHTS, lightStrings, lights, network, RETIC_RAIN, retic, reticRuns, solar, SUN } from "./fixtures";
+import { aircon, airconPower, car, carHistory, NOW, homeEntities, LIVING_ROOM_LIGHTS, lightStrings, lights, network, RETIC_RAIN, retic, reticRuns, solar, SUN } from "./fixtures";
 
 type Body = Record<string, unknown>;
 type Reply = { status: number; json?: unknown; text?: string; contentType?: string };
@@ -27,7 +28,7 @@ const HOME_ASSISTANT_DOWN: Reply = { status: 502, json: { error: "Home Assistant
 const ok = (json: unknown = { ok: true }): Reply => ({ status: 200, json });
 
 // Paths that need Home Assistant on the real server, so they fail while it's down.
-const NEEDS_HOME_ASSISTANT = /^\/api\/(home-assistant\/(status|entity|action)|lights(\/(power|schedule))?|aircon|car(\/.*)?|retic(\/(?!rain).*)?|sun|solar|vacuum|doorbell\/ding)$/;
+const NEEDS_HOME_ASSISTANT = /^\/api\/(home-assistant\/(status|entity|action)|lights(\/(power|schedule))?|aircon(\/power)?|car(\/.*)?|retic(\/(?!rain).*)?|sun|solar|vacuum|doorbell\/ding)$/;
 
 // A tile for Leaflet maps and a stand-in for Yr's forecast picture.
 const GREY_PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN48uTJfwAJTAPrz9kXJAAAAABJRU5ErkJggg==", "base64");
@@ -41,6 +42,7 @@ export class FakeHouse {
   entities: Map<string, HomeAssistantEntity>;
   lights: LightsStatus = lights();
   aircon: AirconStatus = aircon();
+  airconPower: AirconPower = airconPower();
   /** The page's clock, for timers. Flows that jump ahead move it too. */
   pageTime = new Date(NOW).getTime();
   car: CarStatus = car();
@@ -185,6 +187,8 @@ export class FakeHouse {
       }
       case "GET /api/aircon":
         return ok(this.aircon);
+      case "GET /api/aircon/power":
+        return ok(this.airconPower);
       case "POST /api/aircon": {
         this.aircon = { ...this.aircon, ...pick(body, ["mode", "setpoint", "fan"]) };
         this.aircon.compressor = this.aircon.mode === "cool" || this.aircon.mode === "heat";
