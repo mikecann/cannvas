@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib.machinery import SourceFileLoader
@@ -114,6 +114,8 @@ def fake_states() -> list[dict]:
         {"entity_id": "sensor.aircon_room_temperature", "state": "26.89063"},
         {"entity_id": "sensor.outside_temperature", "state": "31.5"},
         {"entity_id": "binary_sensor.aircon_compressor_operating", "state": "on"},
+        {"entity_id": "input_datetime.aircon_off_at", "state": "2026-12-20 15:40:00", "attributes": {"timestamp": 1797752400.0}},
+        {"entity_id": "automation.aircon_turn_off_when_the_timer_runs_out", "state": "on", "attributes": {"last_triggered": "2026-12-19T05:00:00+00:00"}},
     ]
     return [FakeUpstream.state_overrides.get(str(state["entity_id"]), state) for state in states]
 
@@ -1264,10 +1266,44 @@ class CannvasServerTest(unittest.TestCase):
         self.connect_home_assistant()
         response, body = self.request("GET", "/api/aircon")
         self.assertEqual(response.status, 200)
-        self.assertEqual(json.loads(body), {
+        aircon = json.loads(body)
+        self.assertEqual({key: value for key, value in aircon.items() if key not in {"offAt", "timerEndedAt"}}, {
             "configured": True, "available": True, "mode": "cool", "setpoint": 22.0, "fan": "high",
             "inside": 26.89063, "outside": 31.5, "compressor": True,
         })
+
+    def test_aircon_timer_shows_while_on_and_in_the_future(self) -> None:
+        self.connect_home_assistant()
+        config = self.module.load_config()
+        before = datetime(2026, 12, 20, 6, 0, tzinfo=timezone.utc)
+        status = self.module.aircon_status(config, now=before)
+        self.assertEqual(status["offAt"], "2026-12-20T07:40:00+00:00")
+        self.assertIsNone(status["timerEndedAt"])
+        # Once the time has passed it isn't a timer any more.
+        self.assertIsNone(self.module.aircon_status(config, now=before + timedelta(hours=2))["offAt"])
+
+    def test_aircon_says_the_timer_turned_it_off(self) -> None:
+        self.connect_home_assistant()
+        self.override_states({"entity_id": "climate.aircon", "state": "off", "attributes": {"temperature": 22}})
+        config = self.module.load_config()
+        status = self.module.aircon_status(config, now=datetime(2026, 12, 19, 7, 0, tzinfo=timezone.utc))
+        self.assertEqual((status["offAt"], status["timerEndedAt"]), (None, "2026-12-19T05:00:00+00:00"))
+        # Hours later it's old news.
+        self.assertIsNone(self.module.aircon_status(config, now=datetime(2026, 12, 19, 12, 0, tzinfo=timezone.utc))["timerEndedAt"])
+
+    def test_aircon_turns_on_with_a_timer(self) -> None:
+        self.connect_home_assistant()
+        before = int(time.time())
+        response, _ = self.post_json("/api/aircon", {"mode": "cool", "timerMinutes": 120})
+        self.assertEqual(response.status, 200)
+        (timer_path, timer), (mode_path, mode) = FakeUpstream.posts
+        self.assertEqual((timer_path, mode_path), ("/api/services/input_datetime/set_datetime", "/api/services/climate/set_hvac_mode"))
+        self.assertEqual(timer["entity_id"], "input_datetime.aircon_off_at")
+        self.assertTrue(before + 7200 <= timer["timestamp"] <= int(time.time()) + 7200)
+        self.assertEqual(mode, {"entity_id": "climate.aircon", "hvac_mode": "cool"})
+        FakeUpstream.posts.clear()
+        self.post_json("/api/aircon", {"timerMinutes": 0})
+        self.assertEqual(FakeUpstream.posts, [("/api/services/input_datetime/set_datetime", {"entity_id": "input_datetime.aircon_off_at", "timestamp": 0})])
 
     def test_aircon_is_unavailable_while_the_faikin_is_offline(self) -> None:
         self.connect_home_assistant()
@@ -1288,7 +1324,7 @@ class CannvasServerTest(unittest.TestCase):
 
     def test_aircon_refuses_anything_else(self) -> None:
         self.connect_home_assistant()
-        for body in ({}, {"mode": "auto"}, {"setpoint": 15}, {"setpoint": 33}, {"setpoint": 22.5}, {"setpoint": True}, {"fan": "turbo"}):
+        for body in ({}, {"mode": "auto"}, {"setpoint": 15}, {"setpoint": 33}, {"setpoint": 22.5}, {"setpoint": True}, {"fan": "turbo"}, {"timerMinutes": -1}, {"timerMinutes": 721}, {"timerMinutes": 1.5}):
             response, _ = self.post_json("/api/aircon", body)
             self.assertEqual(response.status, 400, body)
         self.assertEqual(FakeUpstream.posts, [])

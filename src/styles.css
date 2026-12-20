@@ -1405,10 +1405,30 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .aircon-app { height: 100%; padding: 36px 34px 22px; display: flex; flex-direction: column; gap: 18px; overflow-y: auto; background: var(--cream); }
 .aircon-app > h1 { font-size: 2.75rem; }
 .aircon-power, .aircon-setpoint, .aircon-options { border: 1px solid #e2dbd0; border-radius: 26px; background: var(--paper); box-shadow: 0 8px 22px rgba(64,53,38,.06); }
-.aircon-power { padding: 24px 26px; display: flex; align-items: center; justify-content: space-between; gap: 16px; }
-.aircon-power > div { display: flex; flex-direction: column; gap: 8px; }
+.aircon-power { padding: 24px 26px; display: flex; flex-direction: column; gap: 18px; }
+.aircon-power-top { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.aircon-power-top > div { display: flex; flex-direction: column; gap: 8px; }
 .aircon-power strong { font: 700 4.5rem/1 "Fraunces", serif; letter-spacing: -.04em; }
 .aircon-power span { color: var(--muted); font-size: 1.15rem; font-weight: 700; }
+.aircon-on-button { min-width: 220px; height: 96px; padding: 0 36px; display: inline-flex; align-items: center; justify-content: center; gap: 10px; border: 0; border-radius: 999px; color: white; background: var(--green); font: inherit; font-size: 1.6rem; font-weight: 800; cursor: pointer; box-shadow: 0 10px 24px rgba(22,139,112,.28); }
+.aircon-on-button svg { width: 26px; height: 26px; }
+.aircon-on-button:disabled { opacity: .6; cursor: default; }
+.aircon-timer { padding-top: 18px; display: flex; align-items: center; justify-content: space-between; gap: 16px; border-top: 1px solid #efe9df; }
+.aircon-timer > div:first-child { display: flex; flex-direction: column; gap: 6px; }
+.aircon-timer strong { font: 700 2.4rem/1.05 "Fraunces", serif; letter-spacing: -.02em; }
+.aircon-timer span { color: var(--green); font-size: 1.2rem; }
+.aircon-timer-actions { display: flex; gap: 10px; }
+.aircon-timer-actions button { height: 68px; padding: 0 22px; display: inline-flex; align-items: center; gap: 8px; border: 0; border-radius: 20px; color: var(--ink); background: #f1ece4; font: inherit; font-size: 1.2rem; font-weight: 800; cursor: pointer; }
+.aircon-timer-actions button:disabled { opacity: .4; cursor: default; }
+.aircon-timer-actions .aircon-off-button { color: var(--paper); background: var(--ink); }
+.aircon-timer-actions svg { width: 20px; height: 20px; }
+.aircon-how-long { width: min(92vw, 900px); padding: 36px; display: flex; flex-direction: column; gap: 22px; border-radius: 34px; background: var(--paper); box-shadow: 0 28px 80px rgba(0,0,0,.25); }
+.aircon-how-long h2 { margin: 0; font: 700 2.6rem "Fraunces", serif; letter-spacing: -.02em; }
+.aircon-how-long-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+.aircon-how-long-grid button { height: 140px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: 26px; color: var(--ink); background: #f1ece4; font: 700 3rem/1 "DM Sans", sans-serif; cursor: pointer; }
+.aircon-how-long-grid button small { color: var(--muted); font-size: 1.1rem; }
+.aircon-how-long-grid button.is-wide { grid-column: span 3; height: 100px; color: var(--paper); background: var(--ink); font-size: 1.6rem; }
+.aircon-how-long > .button { height: 72px; font-size: 1.2rem; }
 .aircon-setpoint { padding: 44px 26px 56px; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 .aircon-setpoint > span { color: var(--muted); font-size: 1.15rem; font-weight: 700; }
 .aircon-setpoint-row { display: flex; align-items: center; gap: 48px; }

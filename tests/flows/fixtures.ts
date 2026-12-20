@@ -61,7 +61,7 @@ export function lights(): LightsStatus {
 
 /** The Daikin, off on a warm afternoon. */
 export function aircon(): AirconStatus {
-  return { configured: true, available: true, mode: "off", setpoint: 22, fan: "low", inside: 26.9, outside: 31.4, compressor: false };
+  return { configured: true, available: true, mode: "off", setpoint: 22, fan: "low", inside: 26.9, outside: 31.4, compressor: false, offAt: null, timerEndedAt: null };
 }
 
 /** The strings once the plug is on, as the real ones answered that night. */

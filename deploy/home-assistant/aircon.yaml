@@ -6,7 +6,9 @@
 # out). The 3-phase Solis feeds a third of its PV into each phase, so
 # L3's load = PV / 3 - what L3 sends to the grid (positive = export).
 #
-# Copy to /config/packages on the Home Assistant Pi, then run template.reload.
+# Copy to /config/packages on the Home Assistant Pi. The template sensor needs
+# template.reload; the timer helper and automations need a restart the first
+# time, then input_datetime.reload and automation.reload.
 template:
   - sensor:
       - name: Aircon power
@@ -22,3 +24,45 @@ template:
             {% set l3 = states('sensor.solis_pv_power') | float / 3 - states('sensor.solis_grid_l3_power') | float %}
             {{ [l3 - 0.15, 0] | max | round(2) }}
           {% endif %}
+
+# The wall's "turn on for 2 hours" timer. Cannvas sets the time; Home Assistant
+# turns the aircon off then, so it still happens with the wall screen off.
+# Any turn-off clears it, so an old timer can't catch a later run.
+input_datetime:
+  aircon_off_at:
+    name: Aircon turns off at
+    has_date: true
+    has_time: true
+
+automation:
+  - id: aircon_timer_off
+    alias: "Aircon: turn off when the timer runs out"
+    mode: single
+    triggers:
+      - trigger: time
+        at: input_datetime.aircon_off_at
+    conditions:
+      - condition: not
+        conditions:
+          - condition: state
+            entity_id: climate.aircon
+            state: "off"
+    actions:
+      - action: climate.set_hvac_mode
+        target:
+          entity_id: climate.aircon
+        data:
+          hvac_mode: "off"
+  - id: aircon_timer_clear
+    alias: "Aircon: clear the timer when it turns off"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: climate.aircon
+        to: "off"
+    actions:
+      - action: input_datetime.set_datetime
+        target:
+          entity_id: input_datetime.aircon_off_at
+        data:
+          timestamp: 0
