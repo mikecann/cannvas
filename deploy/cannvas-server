@@ -1664,6 +1664,32 @@ def aircon_forecast(config: dict[str, str]) -> dict[str, Any]:
         return value
 
 
+# What the aircon has used since midnight, from the history of its estimated
+# power and the grid meter. Kept for 2 minutes: a day's grid history is a few
+# thousand rows.
+AIRCON_TODAY_TTL = 120
+GRID_POWER = SOLAR_ENTITIES["grid"]
+_AIRCON_TODAY_LOCK = Lock()
+_AIRCON_TODAY_CACHE: dict[str, Any] = {"key": None, "fetched_at": float("-inf"), "value": None}
+
+
+def aircon_today(config: dict[str, str], now: datetime) -> dict[str, float]:
+    """kWh the aircon has used today and how much of that came from the grid."""
+    midnight = datetime.combine(now.astimezone(SOLAR_ZONE).date(), datetime.min.time(), SOLAR_ZONE)
+    key = (config["url"], midnight.isoformat())
+    with _AIRCON_TODAY_LOCK:
+        cache = dict(_AIRCON_TODAY_CACHE)
+    if cache["key"] == key and time.monotonic() - cache["fetched_at"] < AIRCON_TODAY_TTL:
+        return cache["value"]
+    points = entity_history(config, [AIRCON_POWER, GRID_POWER], midnight, now)
+    sun, from_grid = split_load_power(points.get(AIRCON_POWER, []), points.get(GRID_POWER, []))
+    start, end = midnight.timestamp(), now.timestamp()
+    value = {"kwh": round(integrate_kwh(sun, start, end) + integrate_kwh(from_grid, start, end), 2), "gridKwh": round(integrate_kwh(from_grid, start, end), 2)}
+    with _AIRCON_TODAY_LOCK:
+        _AIRCON_TODAY_CACHE.update(key=key, fetched_at=time.monotonic(), value=value)
+    return value
+
+
 def aircon_power_status(config: dict[str, str]) -> dict[str, Any]:
     wanted = {AIRCON_POWER, SOLAR_NOW, HOUSE_LOAD, CAR_CHARGER_POWER}
     states = {
@@ -1682,6 +1708,11 @@ def aircon_power_status(config: dict[str, str]) -> dict[str, Any]:
     except Exception as error:  # The rest of the page still works without it.
         print(f"cannvas server: solar forecast failed: {type(error).__name__}", file=sys.stderr)
         forecast = {"hours": [], "price": DEFAULT_GRID_PRICE}
+    try:
+        today = aircon_today(config, datetime.now(timezone.utc))
+    except Exception as error:
+        print(f"cannvas server: aircon history failed: {type(error).__name__}", file=sys.stderr)
+        today = None
     return {
         "configured": True,
         "solarKw": None if solar_w is None else round(min(solar_w / 1000, SOLAR_INVERTER_KW), 3),
@@ -1693,6 +1724,7 @@ def aircon_power_status(config: dict[str, str]) -> dict[str, Any]:
         "fanKw": AIRCON_FAN_KW,
         "price": forecast["price"],
         "forecast": forecast["hours"],
+        "today": today,
     }
 
 
@@ -1709,12 +1741,13 @@ _CAR_HISTORY_LOCK = Lock()
 _CAR_HISTORY_CACHE: dict[str, Any] = {"url": None, "days": {}, "result": None, "fetched_at": 0.0}
 
 
-def split_car_power(car: Points, grid: Points) -> tuple[Points, Points]:
-    """The car's draw in kW at every change point, as (sun, grid).
+def split_load_power(car: Points, grid: Points) -> tuple[Points, Points]:
+    """A load's draw (the car's or the aircon's) in kW at every change point,
+    as (sun, grid).
 
-    The inverter is export-limited, so the meter can't say where the car's
-    power came from. Treat the car as the last thing switched on: any grid
-    import up to the car's own draw is the car's, the rest of its draw is sun.
+    The inverter is export-limited, so the meter can't say where the power
+    came from. Treat the load as the last thing switched on: any grid import
+    up to its own draw is its, the rest of its draw is sun.
     With no grid reading (the logger sleeps at night) it all counts as grid.
     """
     stamps = sorted({stamp for stamp, _ in car} | {stamp for stamp, _ in grid})
@@ -1768,7 +1801,7 @@ def car_history(config: dict[str, str]) -> dict[str, Any]:
     points = entity_history(config, [power, grid, battery], start, now, timeout=CAR_HISTORY_TIMEOUT)
     # The plug reports W.
     car_kw = [(stamp, value / 1000 if value is not None else None) for stamp, value in points.get(power, [])]
-    sun, from_grid = split_car_power(car_kw, points.get(grid, []))
+    sun, from_grid = split_load_power(car_kw, points.get(grid, []))
 
     fresh_days = dict(known_days)
     for day in missing:

@@ -1350,6 +1350,27 @@ class CannvasServerTest(unittest.TestCase):
         # The house without the aircon (3.1) and the car (1.7124).
         self.assertEqual((power["solarKw"], power["houseKw"], power["carKw"], power["airconKw"]), (3.45, 0.488, 1.712, 3.1))
 
+    def test_aircon_power_adds_up_today(self) -> None:
+        self.connect_home_assistant()
+        original = self.module.home_assistant_ws
+        self.addCleanup(setattr, self.module, "home_assistant_ws", original)
+        self.module.home_assistant_ws = lambda config, commands, timeout=10: [{}, {}]
+        self.module._AIRCON_TODAY_CACHE.update(key=None, fetched_at=float("-inf"), value=None)
+        midnight = datetime.combine(datetime.now(self.module.SOLAR_ZONE).date(), datetime.min.time(), self.module.SOLAR_ZONE)
+        at = lambda hours: (midnight + timedelta(hours=hours)).isoformat()
+        # Cooling at 6 kW for an hour: the first half hour importing 2 kW, the
+        # second exporting. Then off.
+        FakeUpstream.history_response = [
+            [{"entity_id": "sensor.aircon_power", "state": "6", "last_changed": at(0)}, {"state": "0", "last_changed": at(1)}],
+            [{"entity_id": "sensor.solis_grid_power", "state": "-2", "last_changed": at(0)}, {"state": "0.3", "last_changed": at(0.5)}],
+        ]
+        config = {"url": self.upstream_url, "token": "t" * 40}
+        self.assertEqual(self.module.aircon_today(config, midnight + timedelta(hours=3)), {"kwh": 6.0, "gridKwh": 1.0})
+        FakeUpstream.history_fails = True
+        self.module._AIRCON_TODAY_CACHE.update(key=None, fetched_at=float("-inf"), value=None)
+        _, body = self.request("GET", "/api/aircon/power")
+        self.assertIsNone(json.loads(body)["today"])
+
     def test_aircon_power_still_answers_without_a_forecast(self) -> None:
         self.connect_home_assistant()
         original = self.module.home_assistant_ws
@@ -1493,7 +1514,7 @@ class CannvasServerTest(unittest.TestCase):
         car = [(0.0, 1.8), (3600.0, 0.0)]
         # Importing 0.5 kW for the first half hour, then exporting, then the logger drops out.
         grid = [(0.0, -0.5), (1800.0, 0.2), (2700.0, None)]
-        sun, from_grid = self.module.split_car_power(car, grid)
+        sun, from_grid = self.module.split_load_power(car, grid)
         self.assertEqual(sun, [(0.0, 1.3), (1800.0, 1.8), (2700.0, 0.0), (3600.0, 0.0)])
         self.assertEqual(from_grid, [(0.0, 0.5), (1800.0, 0.0), (2700.0, 1.8), (3600.0, 0.0)])
         self.assertEqual(self.module.car_day_energy(sun, from_grid, 0.0, 3600.0), {"sunKwh": 1.1, "gridKwh": 0.7})
