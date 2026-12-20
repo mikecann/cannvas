@@ -1673,8 +1673,9 @@ _AIRCON_TODAY_LOCK = Lock()
 _AIRCON_TODAY_CACHE: dict[str, Any] = {"key": None, "fetched_at": float("-inf"), "value": None}
 
 
-def aircon_today(config: dict[str, str], now: datetime) -> dict[str, float]:
-    """kWh the aircon has used today and how much of that came from the grid."""
+def aircon_today(config: dict[str, str], now: datetime) -> dict[str, float] | None:
+    """kWh the aircon has used today and how much of that came from the grid,
+    or None if Home Assistant has no record of its power."""
     midnight = datetime.combine(now.astimezone(SOLAR_ZONE).date(), datetime.min.time(), SOLAR_ZONE)
     key = (config["url"], midnight.isoformat())
     with _AIRCON_TODAY_LOCK:
@@ -1682,8 +1683,11 @@ def aircon_today(config: dict[str, str], now: datetime) -> dict[str, float]:
     if cache["key"] == key and time.monotonic() - cache["fetched_at"] < AIRCON_TODAY_TTL:
         return cache["value"]
     points = entity_history(config, [AIRCON_POWER, GRID_POWER], midnight, now)
-    sun, from_grid = split_load_power(points.get(AIRCON_POWER, []), points.get(GRID_POWER, []))
+    aircon = points.get(AIRCON_POWER, [])
     start, end = midnight.timestamp(), now.timestamp()
+    if not any(value is not None and stamp < end for stamp, value in aircon):
+        return None
+    sun, from_grid = split_load_power(aircon, points.get(GRID_POWER, []))
     value = {"kwh": round(integrate_kwh(sun, start, end) + integrate_kwh(from_grid, start, end), 2), "gridKwh": round(integrate_kwh(from_grid, start, end), 2)}
     with _AIRCON_TODAY_LOCK:
         _AIRCON_TODAY_CACHE.update(key=key, fetched_at=time.monotonic(), value=value)

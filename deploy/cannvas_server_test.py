@@ -1366,6 +1366,13 @@ class CannvasServerTest(unittest.TestCase):
         ]
         config = {"url": self.upstream_url, "token": "t" * 40}
         self.assertEqual(self.module.aircon_today(config, midnight + timedelta(hours=3)), {"kwh": 6.0, "gridKwh": 1.0})
+        # The page gets the same (now cached) figures.
+        _, body = self.request("GET", "/api/aircon/power")
+        self.assertEqual(json.loads(body)["today"], {"kwh": 6.0, "gridKwh": 1.0})
+        # No record of the aircon at all isn't the same as "not used".
+        FakeUpstream.history_response = []
+        self.module._AIRCON_TODAY_CACHE.update(key=None, fetched_at=float("-inf"), value=None)
+        self.assertIsNone(self.module.aircon_today(config, midnight + timedelta(hours=3)))
         FakeUpstream.history_fails = True
         self.module._AIRCON_TODAY_CACHE.update(key=None, fetched_at=float("-inf"), value=None)
         _, body = self.request("GET", "/api/aircon/power")
