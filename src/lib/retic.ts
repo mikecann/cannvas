@@ -87,10 +87,6 @@ export type ReticPlanDay = {
   totalMinutes: number;
   /** Why nothing waters, like "a morning off after Monday's watering". Null when it waters. */
   reason: string | null;
-  /** Set from Cannvas for this one morning: skipped, or custom minutes in `zones`. */
-  override?: "skip" | "custom" | null;
-  /** What Auto itself would water that morning, before any change from Cannvas. */
-  autoZones?: ReticQueueItem[];
 };
 
 /** A change to one coming morning, sent to /api/retic/plan. */

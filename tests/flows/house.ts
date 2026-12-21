@@ -220,9 +220,9 @@ export class FakeHouse {
         // Like the server: a skip, custom minutes, or back to what Auto plans.
         const plan = (this.retic.plan ?? []).map((day) => {
           if (day.date !== body.date) return day;
-          const autoZones = day.autoZones ?? (day.override ? [] : day.zones);
+          const autoZones = day.autoZones;
           const autoTotal = autoZones.reduce((sum, zone) => sum + zone.minutes, 0);
-          if (body.clear) return { ...day, override: null, zones: autoZones, totalMinutes: autoTotal, autoZones: undefined };
+          if (body.clear) return { ...day, override: null, zones: autoZones, totalMinutes: autoTotal, autoZones };
           if (body.skip) return { ...day, override: "skip" as const, zones: [], totalMinutes: 0, autoZones };
           const zones = body.zones as { entityId: string; minutes: number }[];
           return { ...day, override: "custom" as const, zones, totalMinutes: zones.reduce((sum, zone) => sum + zone.minutes, 0), autoZones };
