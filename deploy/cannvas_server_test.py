@@ -27,6 +27,7 @@ def load_server(temp: Path):
     os.environ["CANNVAS_HOME_ASSISTANT_CONFIG"] = str(temp / "home-assistant.json")
     os.environ["CANNVAS_UNIFI_CONFIG"] = str(temp / "unifi.json")
     os.environ["CANNVAS_INVENTORY_CONFIG"] = str(temp / "inventory.json")
+    os.environ["CANNVAS_RETIC_RUNS_ARCHIVE"] = str(temp / "retic-runs-archive.json")
     loader = SourceFileLoader("cannvas_server", str(HERE / "cannvas-server"))
     module = module_from_spec(spec_from_loader("cannvas_server", loader))
     loader.exec_module(module)
@@ -319,6 +320,9 @@ class CannvasServerTest(unittest.TestCase):
         config = self.temp / "home-assistant.json"
         if config.exists():
             config.unlink()
+        archive = self.temp / "retic-runs-archive.json"
+        if archive.exists():
+            archive.unlink()
 
     def request(self, method: str, path: str, body: bytes | None = None, headers: dict[str, str] | None = None):
         connection = HTTPConnection("127.0.0.1", self.port, timeout=10)
@@ -1033,6 +1037,178 @@ class CannvasServerTest(unittest.TestCase):
         response, body = self.request("GET", "/api/retic")
         self.assertEqual(response.status, 200)
         return json.loads(body)
+
+    # Real numbers from 21 Dec 2026: Home Assistant's weather, dryness and
+    # history then, when sensor.retic_next_run said Wed 23 Dec 6 am.
+    RETIC_DAYS = [f"2026-12-{day:02d}" for day in range(7, 25)]
+    RETIC_ET = [7.89, 6.76, 6.74, 4.96, 4.58, 5.67, 5.79, 5.45, 6.39, 7.0, 7.61, 6.83, 6.6, 6.58, 6.41, 6.12, 7.48, 7.1]
+    RETIC_RAIN = [0.0, 5.4, 1.2, 4.7, 0.4, 0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 0.0]
+    RETIC_MAX = [33.2, 33.5, 32.2, 22.9, 22.4, 24.0, 22.7, 23.2, 26.5, 29.7, 32.8, 33.1, 31.0, 30.3, 23.9, 25.8, 29.8, 31.5]
+    RETIC_SETUP = {
+        "valve.retic_back_grass_right": {"crop": 0.805, "rate": 0.6, "trigger": 5.0},
+        "valve.retic_back_grass_left": {"crop": 0.805, "rate": 1.0, "trigger": 5.0},
+        "valve.retic_back_flower_beds": {"crop": 0.575, "rate": 0.6, "trigger": 5.0},
+        "valve.retic_front_garden_beds": {"crop": 0.805, "rate": 0.6, "trigger": 5.0},
+        "valve.retic_front_grass": {"crop": 0.805, "rate": 0.7, "trigger": 5.0},
+    }
+    RETIC_ZONE_MAX = [
+        {"entity": "valve.retic_back_grass_right", "minutes": 15},
+        {"entity": "valve.retic_back_grass_left", "minutes": 15},
+        {"entity": "valve.retic_back_flower_beds", "minutes": 10},
+        {"entity": "valve.retic_front_garden_beds", "minutes": 10},
+        {"entity": "valve.retic_front_grass", "minutes": 15},
+    ]
+
+    def plan_states(self, *, short, ran, next_run, mode="smart", every=2, enabled="on", rain=None, credit=None, high=None, codes=False):
+        daily = {
+            "time": self.RETIC_DAYS,
+            "precipitation_sum": rain or self.RETIC_RAIN,
+            "et0_fao_evapotranspiration": self.RETIC_ET,
+            "temperature_2m_max": high or self.RETIC_MAX,
+        }
+        if codes:
+            daily["weather_code"] = [0] * (len(self.RETIC_DAYS) - 1) + [61]
+        states = [
+            {"entity_id": "input_boolean.retic_enabled", "state": enabled},
+            {"entity_id": "sensor.retic_next_run", "state": next_run, "attributes": {"start": "06:00", "zones": self.RETIC_ZONE_MAX, "every": every, "mode": mode}},
+            {"entity_id": "sensor.retic_dryness", "state": "2026-12-20", "attributes": {"setup": self.RETIC_SETUP, "short": short, "credit": credit or {}}},
+            {"entity_id": "sensor.retic_history", "state": "x", "attributes": {"log": [{"at": f"{day}T06:00:00+08:00", "result": "watered"} for day in ran]}},
+            {"entity_id": "sensor.retic_weather", "state": "2026-12-21T00:30:05+00:00", "attributes": {"daily": daily, "hourly": {"time": [], "precipitation": []}}},
+        ]
+        return {state["entity_id"]: state for state in states}
+
+    def test_retic_plan_matches_the_next_run_and_carries_the_cap(self) -> None:
+        by_id = self.plan_states(
+            short={"valve.retic_back_grass_right": 5.0, "valve.retic_back_grass_left": 0.0, "valve.retic_back_flower_beds": 0.0, "valve.retic_front_garden_beds": 0.0, "valve.retic_front_grass": 0.0},
+            credit={"valve.retic_back_flower_beds": 0.2, "valve.retic_front_garden_beds": 0.3, "valve.retic_front_grass": 0.3},
+            ran=["2026-12-14", "2026-12-16", "2026-12-17", "2026-12-21"],
+            next_run="2026-12-22T22:00:00+00:00",
+        )
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
+        # Today's 6 am has gone, so the plan starts tomorrow.
+        self.assertEqual([day["date"] for day in plan], ["2026-12-22", "2026-12-23", "2026-12-24"])
+        self.assertEqual(plan[0]["zones"], [])
+        self.assertEqual(plan[0]["reason"], "a morning off after Monday's watering")
+        # The first planned morning is Home Assistant's next run.
+        self.assertEqual(plan[1]["at"], "2026-12-23T06:00:00+08:00")
+        self.assertEqual(plan[1]["zones"], [
+            {"entityId": "valve.retic_back_grass_right", "minutes": 15},
+            {"entityId": "valve.retic_back_grass_left", "minutes": 10},
+            {"entityId": "valve.retic_back_flower_beds", "minutes": 10},
+            {"entityId": "valve.retic_front_garden_beds", "minutes": 10},
+            {"entityId": "valve.retic_front_grass", "minutes": 14},
+        ])
+        self.assertEqual(plan[1]["totalMinutes"], 59)
+        self.assertIsNone(plan[1]["reason"])
+        # The simulated Wednesday run counts towards the next morning off.
+        self.assertEqual(plan[2]["reason"], "a morning off after Wednesday's watering")
+
+    def test_retic_plan_waits_out_three_mornings_in_seven(self) -> None:
+        # 18 Dec: runs on the 14th, 16th and 17th, so Monday 21st is next.
+        by_id = self.plan_states(
+            short={"valve.retic_back_grass_right": 4.0, "valve.retic_back_grass_left": 2.0, "valve.retic_back_flower_beds": 1.0, "valve.retic_front_garden_beds": 2.0, "valve.retic_front_grass": 2.0},
+            ran=["2026-12-14", "2026-12-16", "2026-12-17"],
+            next_run="2026-12-20T22:00:00+00:00",
+        )
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-18T05:00:00+08:00"))
+        self.assertEqual([day["date"] for day in plan], ["2026-12-18", "2026-12-19", "2026-12-20", "2026-12-21"])
+        # The weekly limit outlasts the morning off, so it's the reason given.
+        self.assertEqual([day["reason"] for day in plan[:3]], ["three mornings already this week"] * 3)
+        first = next(day for day in plan if day["zones"])
+        self.assertEqual(first["at"], self.module.parse_time(by_id["sensor.retic_next_run"]["state"]).astimezone(self.module.SOLAR_ZONE).isoformat())
+        # Three dry days with nothing back: back grass right needs more than 15 minutes.
+        self.assertEqual(first["zones"][0], {"entityId": "valve.retic_back_grass_right", "minutes": 15})
+
+    def test_retic_plan_leaves_a_wet_morning_to_the_rain(self) -> None:
+        rain = list(self.RETIC_RAIN)
+        rain[self.RETIC_DAYS.index("2026-12-23")] = 20.0
+        by_id = self.plan_states(
+            short={"valve.retic_back_grass_right": 5.0, "valve.retic_back_grass_left": 0.0, "valve.retic_back_flower_beds": 0.0, "valve.retic_front_garden_beds": 0.0, "valve.retic_front_grass": 0.0},
+            ran=["2026-12-14", "2026-12-16", "2026-12-17", "2026-12-21"],
+            next_run="2026-12-22T22:00:00+00:00",
+            rain=rain,
+        )
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
+        self.assertEqual(plan[1]["zones"], [])
+        self.assertEqual(plan[1]["reason"], "rain due")
+        # The rain soaks in, so Thursday has nothing dry enough either.
+        self.assertEqual(plan[2]["reason"], "nothing's dry enough to need it")
+
+    def test_retic_plan_runs_a_hot_morning_early(self) -> None:
+        high = list(self.RETIC_MAX)
+        high[self.RETIC_DAYS.index("2026-12-22")] = 38.0
+        by_id = self.plan_states(
+            short={"valve.retic_back_grass_right": 3.0, "valve.retic_back_grass_left": 0.0, "valve.retic_back_flower_beds": 0.0, "valve.retic_front_garden_beds": 0.0, "valve.retic_front_grass": 0.0},
+            ran=["2026-12-12"],
+            next_run="2026-12-21T22:00:00+00:00",
+            high=high,
+        )
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
+        self.assertEqual(plan[0]["date"], "2026-12-22")
+        self.assertTrue(plan[0]["zones"])
+
+    def test_retic_plan_is_empty_while_switched_off(self) -> None:
+        by_id = self.plan_states(short={"valve.retic_back_grass_right": 30.0}, ran=[], next_run="2026-12-21T22:00:00+00:00", enabled="off")
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
+        self.assertEqual({day["reason"] for day in plan}, {"the retic is switched off"})
+        self.assertEqual(sum(day["totalMinutes"] for day in plan), 0)
+
+    def test_retic_plan_for_manual_repeats_every_few_days(self) -> None:
+        by_id = self.plan_states(short={}, ran=["2026-12-21"], next_run="2026-12-22T22:00:00+00:00", mode="fixed", every=2)
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
+        self.assertEqual([day["totalMinutes"] for day in plan], [0, 65, 0])
+        self.assertEqual(plan[0]["reason"], "every 2 days")
+
+    def test_retic_plan_waits_for_the_history(self) -> None:
+        by_id = self.plan_states(short={"valve.retic_back_grass_right": 9.0}, ran=[], next_run="2026-12-21T22:00:00+00:00")
+        by_id["sensor.retic_history"]["state"] = "unavailable"
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
+        self.assertEqual({day["reason"] for day in plan}, {"waiting for the watering history"})
+
+    def test_retic_weather_days_cover_the_chart(self) -> None:
+        by_id = self.plan_states(short={}, ran=[], next_run="unknown", codes=True)
+        days = self.module.retic_weather_days(by_id["sensor.retic_weather"], datetime.fromisoformat("2026-12-21T10:00:00+08:00").date())
+        self.assertEqual([day["date"] for day in days], [f"2026-12-{day}" for day in range(15, 25)])
+        self.assertEqual(days[-1], {"date": "2026-12-24", "maxC": 31.5, "rainMm": 0.0, "et0Mm": 7.1, "code": 61})
+        self.assertEqual(days[0]["code"], 0)
+
+    def test_retic_status_includes_the_plan_and_weather(self) -> None:
+        self.connect_home_assistant()
+        value = self.retic()
+        self.assertIsInstance(value["plan"], list)
+        self.assertEqual(value["weather"], [])
+
+    def test_retic_runs_pages_back_through_the_archive(self) -> None:
+        self.connect_home_assistant()
+        archive = {"days": {
+            "2026-11-30": [{"entityId": "valve.retic_front_grass", "startAt": "2026-11-30T06:00:00+08:00", "endAt": "2026-11-30T06:10:00+08:00", "minutes": 10.0, "mm": 7.0, "kind": "scheduled", "open": False}],
+            "2026-12-06": [],
+            "2026-12-07": [{"entityId": "valve.retic_back_grass_right", "startAt": "2026-12-07T06:00:00+08:00", "endAt": "2026-12-07T06:15:00+08:00", "minutes": 15.0, "mm": 9.0, "kind": "scheduled", "open": False}],
+        }}
+        (self.temp / "retic-runs-archive.json").write_text(json.dumps(archive))
+        config = {"url": self.upstream_url, "token": "t" * 40}
+        now = datetime.fromisoformat("2026-12-21T12:00:00+08:00")
+        week = self.module.retic_runs(config, now=now, week_end=datetime.fromisoformat("2026-12-06T00:00:00").date())
+        self.assertEqual(week["weekEnd"], "2026-12-06")
+        self.assertEqual(week["earliest"], "2026-11-30")
+        self.assertEqual([run["startAt"][:10] for run in week["runs"]], ["2026-11-30"])
+        # A fetch of the live week saves its days without losing the older ones.
+        saved = json.loads((self.temp / "retic-runs-archive.json").read_text())["days"]
+        self.assertIn("2026-11-30", saved)
+        self.assertEqual(saved["2026-12-21"], [])
+        self.assertEqual(self.module.retic_runs(config, now=now)["earliest"], "2026-11-30")
+        response, body = self.request("GET", "/api/retic/runs?weekEnd=6-12-2026")
+        self.assertEqual(response.status, 400)
+        response, body = self.request("GET", "/api/retic/runs?weekEnd=2026-12-06")
+        self.assertEqual(response.status, 200)
+
+    def test_retic_runs_archive_keeps_a_bounded_history(self) -> None:
+        days = {f"{(datetime(2025, 1, 1) + timedelta(days=offset)).date().isoformat()}": [] for offset in range(450)}
+        (self.temp / "retic-runs-archive.json").write_text(json.dumps({"days": days}))
+        self.module.archive_retic_runs([], datetime(2026, 12, 20).date(), datetime(2026, 12, 21).date())
+        saved = json.loads((self.temp / "retic-runs-archive.json").read_text())["days"]
+        self.assertEqual(len(saved), self.module.RETIC_RUNS_ARCHIVE_DAYS)
+        self.assertEqual(max(saved), "2026-12-21")
 
     def test_retic_has_no_countdown_when_the_script_is_not_timing(self) -> None:
         self.connect_home_assistant()

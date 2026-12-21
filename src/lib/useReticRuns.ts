@@ -5,7 +5,8 @@ import { usePolling } from "./usePolling";
 
 const RUNS_INTERVAL_MS = 60 * 1000;
 
-type ReticRunsResponse = { configured: boolean; runs?: ReticZoneRun[] };
+/** `earliest` is the first day with saved runs; `weekEnd` echoes an older week asked for. */
+type ReticRunsResponse = { configured: boolean; runs?: ReticZoneRun[]; earliest?: string; weekEnd?: string };
 
 export type ReticRunsState =
   | { kind: "loading"; runs: null; fetchedAt: null }

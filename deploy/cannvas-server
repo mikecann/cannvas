@@ -863,7 +863,7 @@ def retic_queue(state: dict[str, Any]) -> list[dict[str, Any]]:
     return queue
 
 
-def retic_status(config: dict[str, str]) -> dict[str, Any]:
+def retic_status(config: dict[str, str], now: datetime | None = None) -> dict[str, Any]:
     by_id = {
         entity.get("entity_id"): entity
         for entity in home_assistant_request(config, "/api/states", timeout=SOLAR_STATES_TIMEOUT) or []
@@ -923,7 +923,252 @@ def retic_status(config: dict[str, str]) -> dict[str, Any]:
         },
         "history": retic_history(by_id.get(RETIC_HISTORY) or {}),
         "dryness": retic_dryness(by_id.get(RETIC_DRYNESS) or {}),
+        "plan": retic_plan(by_id, now),
+        "weather": retic_weather_days(by_id.get(RETIC_WEATHER) or {}, (now or datetime.now(timezone.utc)).astimezone(SOLAR_ZONE).date()),
     }
+
+
+# What Auto (or the other modes) is expected to do on each of the next few
+# mornings, for the watering chart's planned bars. Home Assistant decides for
+# real on the morning; this follows the same rules as retic.yaml's
+# sensor.retic_next_run and its scheduled-watering decision, but carries each
+# planned run forward instead of stopping at the first one.
+RETIC_WEATHER = "sensor.retic_weather"
+RETIC_PLAN_DAYS = 3
+RETIC_OFF_MONTHS = {6, 7, 8}
+RETIC_MOST_MM = 40.0
+RETIC_MAX_MINUTES = 15
+RETIC_HOT_C = 36.0
+
+
+def retic_daily_weather(state: dict[str, Any]) -> dict[str, dict[str, float | None]]:
+    """sensor.retic_weather's daily rows by date: rain, ET0, top temperature and weather code."""
+    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+    daily = attributes.get("daily") if isinstance(attributes.get("daily"), dict) else {}
+    times = daily.get("time") if isinstance(daily.get("time"), list) else []
+
+    def column(name: str) -> list[Any]:
+        values = daily.get(name)
+        return values if isinstance(values, list) else []
+
+    rain, et0, high, code = (column(name) for name in ("precipitation_sum", "et0_fao_evapotranspiration", "temperature_2m_max", "weather_code"))
+    days: dict[str, dict[str, float | None]] = {}
+    for index, day in enumerate(times):
+        if not isinstance(day, str):
+            continue
+        days[day] = {
+            "rain": number(rain[index]) if index < len(rain) else None,
+            "et": number(et0[index]) if index < len(et0) else None,
+            "max": number(high[index]) if index < len(high) else None,
+            "code": number(code[index]) if index < len(code) else None,
+        }
+    return days
+
+
+def retic_weather_days(state: dict[str, Any], today: Any, past_days: int = 6, ahead_days: int = RETIC_PLAN_DAYS) -> list[dict[str, Any]]:
+    """Each day's weather for the watering chart, past and forecast."""
+    weather = retic_daily_weather(state)
+    days = []
+    for offset in range(-past_days, ahead_days + 1):
+        date = (today + timedelta(days=offset)).isoformat()
+        row = weather.get(date)
+        if row is None:
+            continue
+        code = row["code"]
+        days.append({
+            "date": date,
+            "maxC": row["max"],
+            "rainMm": row["rain"],
+            "et0Mm": row["et"],
+            "code": int(code) if code is not None else None,
+        })
+    return days
+
+
+def retic_rain_since_midnight(state: dict[str, Any], now: datetime) -> float:
+    """Rain since local midnight from the hourly forecast. Each value is the hour before its time."""
+    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+    hourly = attributes.get("hourly") if isinstance(attributes.get("hourly"), dict) else {}
+    times = hourly.get("time") if isinstance(hourly.get("time"), list) else []
+    rain = hourly.get("precipitation") if isinstance(hourly.get("precipitation"), list) else []
+    midnight = now.strftime("%Y-%m-%dT00:00")
+    hour = now.strftime("%Y-%m-%dT%H:00")
+    total = 0.0
+    for index, time_text in enumerate(times):
+        if isinstance(time_text, str) and midnight < time_text <= hour and index < len(rain):
+            total += number(rain[index]) or 0.0
+    return round(total, 1)
+
+
+def retic_scheduled_days(state: dict[str, Any]) -> list[Any] | None:
+    """Local dates of scheduled starts that weren't skipped, or None until the log is readable."""
+    if known_state(state) is None:
+        return None
+    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+    log = attributes.get("log")
+    if not isinstance(log, list):
+        return None
+    days = []
+    for entry in log:
+        if not isinstance(entry, dict) or entry.get("result") not in RETIC_RESULTS or not isinstance(entry.get("at"), str):
+            return None
+        try:
+            at = parse_time(entry["at"])
+        except ValueError:
+            return None
+        if entry["result"] != "skipped":
+            day = at.astimezone(SOLAR_ZONE).date()
+            if day not in days:
+                days.append(day)
+    return days
+
+
+def retic_auto_from(days: list[Any], today: Any) -> tuple[Any, str | None]:
+    """Auto's earliest next morning: a morning off between starts, and three in any seven days."""
+    latest = sorted(days, reverse=True)
+    spaced = latest[0] + timedelta(days=2) if latest else today
+    weekly = latest[2] + timedelta(days=7) if len(latest) >= 3 else today
+    if spaced >= weekly:
+        return spaced, (f"a morning off after {latest[0].strftime('%A')}'s watering" if latest else None)
+    return weekly, "three mornings already this week"
+
+
+def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None) -> list[dict[str, Any]]:
+    """The next few mornings: which zones each should water and for how long, with a reason when none."""
+    current = (now or datetime.now(timezone.utc)).astimezone(SOLAR_ZONE)
+    today = current.date()
+    schedule = (by_id.get(RETIC_NEXT_RUN) or {}).get("attributes")
+    schedule = schedule if isinstance(schedule, dict) else {}
+    start_text = schedule.get("start") if isinstance(schedule.get("start"), str) else "06:00"
+    try:
+        start_hour, start_minute = (int(part) for part in start_text.split(":"))
+    except ValueError:
+        start_hour, start_minute = 6, 0
+    mode = schedule.get("mode") if schedule.get("mode") in RETIC_MODES else "smart"
+    every_number = number(schedule.get("every"))
+    every = int(every_number) if every_number is not None and every_number in RETIC_EVERY_DAYS else 2
+    zones = [
+        (zone["entity"], int(number(zone.get("minutes")) or RETIC_MAX_MINUTES))
+        for zone in schedule.get("zones") or []
+        if isinstance(zone, dict) and zone.get("entity") in RETIC_ZONE_IDS
+    ]
+    dryness = (by_id.get(RETIC_DRYNESS) or {}).get("attributes")
+    dryness = dryness if isinstance(dryness, dict) else {}
+    short = dryness.get("short") if isinstance(dryness.get("short"), dict) else {}
+    setup = dryness.get("setup") if isinstance(dryness.get("setup"), dict) else {}
+    credit = dryness.get("credit") if isinstance(dryness.get("credit"), dict) else {}
+    weather_state = by_id.get(RETIC_WEATHER) or {}
+    weather = retic_daily_weather(weather_state)
+    rain_today = retic_rain_since_midnight(weather_state, current)
+    enabled = on_off(by_id.get(RETIC_ENABLED) or {})
+    run_days = retic_scheduled_days(by_id.get(RETIC_HISTORY) or {})
+
+    week = [weather[day]["et"] for day in weather if (today - timedelta(days=7)).isoformat() <= day < today.isoformat() and weather[day]["et"] is not None]
+    mean_et = sum(week) / len(week) if week else 5.0
+
+    # Each zone's mm short, as sensor.retic_next_run counts it.
+    mm: dict[str, float] = {}
+    zone_setup: dict[str, dict[str, float]] = {}
+    for entity_id, _ in zones:
+        settings = setup.get(entity_id) if isinstance(setup.get(entity_id), dict) else {}
+        crop, rate, trigger = (number(settings.get(key)) for key in ("crop", "rate", "trigger"))
+        zone_short = number(short.get(entity_id))
+        if crop is None or rate is None or rate <= 0 or trigger is None or zone_short is None:
+            continue
+        zone_setup[entity_id] = {"crop": crop, "rate": rate, "trigger": trigger}
+        mm[entity_id] = max(zone_short - rain_today, 0.0) - (number(credit.get(entity_id)) or 0.0)
+
+    next_state = known_state(by_id.get(RETIC_NEXT_RUN) or {})
+    next_day = None
+    if next_state is not None:
+        try:
+            next_day = parse_time(next_state).astimezone(SOLAR_ZONE).date()
+        except ValueError:
+            next_day = None
+
+    plan = []
+    for offset in range(0, RETIC_PLAN_DAYS + 1):
+        day = today + timedelta(days=offset)
+        at = datetime(day.year, day.month, day.day, start_hour, start_minute, tzinfo=SOLAR_ZONE)
+        row = weather.get(day.isoformat()) or {}
+        et = row.get("et") if row.get("et") is not None else mean_et
+        rain = row.get("rain") if row.get("rain") is not None else 0.0
+        if offset == 0:
+            rain = max(rain - rain_today, 0.0)
+        hot = row.get("max") is not None and row["max"] >= RETIC_HOT_C
+        upcoming = at + timedelta(minutes=5) > current
+        chosen: list[dict[str, Any]] = []
+        reason: str | None = None
+
+        if enabled is False:
+            reason = "the retic is switched off"
+        elif day.month in RETIC_OFF_MONTHS:
+            reason = "off for winter"
+        elif mode != "smart":
+            if next_day is None:
+                reason = "nothing scheduled"
+            elif day < next_day or (day - next_day).days % every:
+                reason = f"every {every} days"
+            else:
+                for entity_id, most in zones:
+                    if mode == "fixed":
+                        chosen.append({"entityId": entity_id, "minutes": most})
+                    elif entity_id in zone_setup:
+                        minutes = min(math.ceil(round(max(mm[entity_id], 0.0) / zone_setup[entity_id]["rate"], 2)), RETIC_MAX_MINUTES, most)
+                        if minutes >= 3:
+                            chosen.append({"entityId": entity_id, "minutes": minutes})
+                if not chosen:
+                    reason = "nothing's dry enough to need it"
+        elif run_days is None:
+            reason = "waiting for the watering history"
+        else:
+            earliest, blocked = retic_auto_from(run_days, today)
+            if day < earliest:
+                reason = blocked or "not yet"
+            else:
+                # sensor.retic_next_run's test for a morning worth checking.
+                due = any(
+                    mm[entity_id] > 2 * settings["rate"]
+                    and (mm[entity_id] + et * settings["crop"] >= settings["trigger"] or (hot and mm[entity_id] >= settings["trigger"] / 2))
+                    for entity_id, settings in zone_setup.items()
+                )
+                go = False
+                covered_need = False
+                for entity_id, most in zones:
+                    settings = zone_setup.get(entity_id)
+                    if settings is None:
+                        continue
+                    zone_mm = max(mm[entity_id], 0.0)
+                    covered = zone_mm > 0 and rain >= 0.8 * zone_mm
+                    minutes = min(math.ceil(round(max(zone_mm - rain, 0.0) / settings["rate"], 2)), RETIC_MAX_MINUTES, most)
+                    needs = zone_mm + et * settings["crop"] >= settings["trigger"] or (hot and zone_mm >= settings["trigger"] / 2)
+                    covered_need = covered_need or (needs and covered)
+                    go = go or (needs and not covered and minutes >= 3)
+                    if (needs or zone_mm >= 0.7 * settings["trigger"]) and not covered and minutes >= 3:
+                        chosen.append({"entityId": entity_id, "minutes": minutes})
+                if not (due and go):
+                    chosen = []
+                    reason = "rain due" if due and covered_need else "nothing's dry enough to need it"
+
+        if not upcoming:
+            chosen = []
+        if chosen:
+            run_days = [*(run_days or []), day]
+            for item in chosen:
+                settings = zone_setup.get(item["entityId"])
+                if settings is not None:
+                    mm[item["entityId"]] = max(mm[item["entityId"]] - item["minutes"] * settings["rate"], 0.0)
+        for entity_id, settings in zone_setup.items():
+            mm[entity_id] = min(max(mm[entity_id] + et * settings["crop"] - rain, 0.0), RETIC_MOST_MM)
+        if upcoming:
+            plan.append({
+                "date": day.isoformat(),
+                "at": at.isoformat(),
+                "zones": chosen,
+                "totalMinutes": sum(item["minutes"] for item in chosen),
+                "reason": None if chosen else reason,
+            })
+    return plan
 
 
 # Hourly rain for the retic page's history graph and next-run outlook. It's
@@ -1179,9 +1424,81 @@ def retic_zone_rates(state: dict[str, Any] | None) -> dict[str, float]:
     return rates
 
 
-def retic_runs(config: dict[str, str], now: datetime | None = None) -> dict[str, Any]:
-    """Per-zone watering runs over the last 7 local days from Home Assistant's recorder."""
+# Home Assistant's recorder keeps about 10 days, so every day the runs graph
+# has seen is kept here too, for swiping back to older weeks.
+RETIC_RUNS_ARCHIVE_PATH = Path(os.environ.get("CANNVAS_RETIC_RUNS_ARCHIVE", "/var/lib/cannvas/retic-runs-archive.json"))
+RETIC_RUNS_ARCHIVE_DAYS = 400
+_RETIC_ARCHIVE_LOCK = Lock()
+
+
+def read_retic_runs_archive() -> dict[str, list[dict[str, Any]]]:
+    try:
+        data = json.loads(RETIC_RUNS_ARCHIVE_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    days = data.get("days") if isinstance(data, dict) else None
+    if not isinstance(days, dict):
+        return {}
+    return {
+        day: [run for run in runs if isinstance(run, dict)]
+        for day, runs in days.items()
+        if isinstance(day, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) and isinstance(runs, list)
+    }
+
+
+def archive_retic_runs(runs: list[dict[str, Any]], first: Any, last: Any) -> None:
+    """Save each day from first to last (local dates) with its runs, replacing what was kept for those days."""
+    by_day: dict[str, list[dict[str, Any]]] = {}
+    for offset in range((last - first).days + 1):
+        by_day[(first + timedelta(days=offset)).isoformat()] = []
+    for run in runs:
+        day = str(run.get("startAt", ""))[:10]
+        if day in by_day:
+            by_day[day].append(run)
+    with _RETIC_ARCHIVE_LOCK:
+        days = read_retic_runs_archive()
+        if all(days.get(day) == day_runs for day, day_runs in by_day.items()):
+            return
+        days.update(by_day)
+        kept = dict(sorted(days.items())[-RETIC_RUNS_ARCHIVE_DAYS:])
+        try:
+            RETIC_RUNS_ARCHIVE_PATH.parent.mkdir(parents=True, exist_ok=True)
+            temporary = RETIC_RUNS_ARCHIVE_PATH.with_suffix(".new")
+            temporary.write_text(json.dumps({"days": kept}, separators=(",", ":")), encoding="utf-8")
+            temporary.replace(RETIC_RUNS_ARCHIVE_PATH)
+        except OSError:
+            # The live week still shows; only older weeks miss this day.
+            pass
+
+
+def retic_runs(config: dict[str, str], now: datetime | None = None, week_end: Any = None) -> dict[str, Any]:
+    """Per-zone watering runs for 7 local days ending week_end (default today).
+
+    The last 7 days come from Home Assistant's recorder; older weeks come from
+    the archive those fetches build up. `earliest` is the first day kept.
+    """
     current = (now or datetime.now(timezone.utc)).astimezone(SOLAR_ZONE)
+    today = current.date()
+    live = retic_recent_runs(config, current)
+    live_first = today - timedelta(days=RETIC_RUNS_DAYS - 1)
+    archive = read_retic_runs_archive()
+    earliest = min([live_first.isoformat(), *archive.keys()])
+    if week_end is None or week_end >= today:
+        return {**live, "earliest": earliest}
+    first = week_end - timedelta(days=RETIC_RUNS_DAYS - 1)
+    runs = []
+    for offset in range(RETIC_RUNS_DAYS):
+        day = first + timedelta(days=offset)
+        if day >= live_first:
+            runs.extend(run for run in live["runs"] if str(run.get("startAt", ""))[:10] == day.isoformat())
+        else:
+            runs.extend(archive.get(day.isoformat(), []))
+    runs.sort(key=lambda run: (str(run.get("startAt", "")), str(run.get("entityId", ""))))
+    return {"configured": True, "runs": runs, "earliest": earliest, "weekEnd": week_end.isoformat()}
+
+
+def retic_recent_runs(config: dict[str, str], current: datetime) -> dict[str, Any]:
+    """Per-zone watering runs over the last 7 local days from Home Assistant's recorder."""
     today = current.date()
     cache_key = (config["url"], today.isoformat())
     with _RETIC_RUNS_LOCK:
@@ -1245,6 +1562,7 @@ def retic_runs(config: dict[str, str], now: datetime | None = None) -> dict[str,
 
     runs.sort(key=lambda run: (run["startAt"], run["entityId"]))
     body = {"configured": True, "runs": runs}
+    archive_retic_runs(runs, start.date(), today)
     with _RETIC_RUNS_LOCK:
         cached_started_at = _RETIC_RUNS_CACHE["started_at"]
         if _RETIC_RUNS_CACHE["version"] == version and (cached_started_at is None or started_at >= cached_started_at):
@@ -2155,7 +2473,15 @@ class CannvasHandler(SimpleHTTPRequestHandler):
             self.send_json(200, {"configured": False})
             return
         try:
-            self.send_json(200, retic_runs(config))
+            week_end_text = (parse_qs(query).get("weekEnd") or [None])[0]
+            week_end = None
+            if week_end_text is not None:
+                try:
+                    week_end = datetime.strptime(week_end_text, "%Y-%m-%d").date()
+                except ValueError:
+                    self.send_json(400, {"error": "weekEnd must be a date like 2026-12-20"})
+                    return
+            self.send_json(200, retic_runs(config, week_end=week_end))
         except Exception as error:  # The response deliberately avoids leaking network or token details.
             self.home_assistant_error(error)
 

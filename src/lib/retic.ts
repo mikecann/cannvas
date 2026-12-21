@@ -67,6 +67,33 @@ export type ReticStatus = {
   history?: ReticRun[];
   /** How many mm of water each zone is short, and the minutes that would put it back. */
   dryness?: { entityId: string; shortMm: number; minutes: number; triggerMm: number | null }[];
+  /** What the schedule is expected to do on each coming morning (today's only while it's still ahead). */
+  plan?: ReticPlanDay[];
+  /** Each day's weather from the past week through the coming days. */
+  weather?: ReticWeatherDay[];
+};
+
+/** One coming morning: the zones it's expected to water, or why it won't. */
+export type ReticPlanDay = {
+  /** Local date, like "2026-12-23". */
+  date: string;
+  /** The scheduled start, as a Perth ISO timestamp. */
+  at: string;
+  zones: ReticQueueItem[];
+  totalMinutes: number;
+  /** Why nothing waters, like "a morning off after Monday's watering". Null when it waters. */
+  reason: string | null;
+};
+
+/** One day's weather, observed or forecast. */
+export type ReticWeatherDay = {
+  date: string;
+  maxC: number | null;
+  rainMm: number | null;
+  /** Reference evaporation (FAO ET0) in mm. */
+  et0Mm: number | null;
+  /** WMO weather code from Open-Meteo, for an icon. */
+  code: number | null;
 };
 
 export type ReticQueueItem = { entityId: string; minutes: number };
