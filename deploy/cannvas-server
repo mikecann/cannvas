@@ -863,7 +863,7 @@ def retic_queue(state: dict[str, Any]) -> list[dict[str, Any]]:
     return queue
 
 
-def retic_status(config: dict[str, str], now: datetime | None = None) -> dict[str, Any]:
+def retic_status(config: dict[str, str], now: datetime | None = None, pending: tuple[str, Any] | None = None) -> dict[str, Any]:
     by_id = {
         entity.get("entity_id"): entity
         for entity in home_assistant_request(config, "/api/states", timeout=SOLAR_STATES_TIMEOUT) or []
@@ -923,7 +923,7 @@ def retic_status(config: dict[str, str], now: datetime | None = None) -> dict[st
         },
         "history": retic_history(by_id.get(RETIC_HISTORY) or {}),
         "dryness": retic_dryness(by_id.get(RETIC_DRYNESS) or {}),
-        "plan": retic_plan(by_id, now),
+        "plan": retic_plan(by_id, now, pending),
         "weather": retic_weather_days(by_id.get(RETIC_WEATHER) or {}, (now or datetime.now(timezone.utc)).astimezone(SOLAR_ZONE).date()),
     }
 
@@ -939,6 +939,34 @@ RETIC_OFF_MONTHS = {6, 7, 8}
 RETIC_MOST_MM = 40.0
 RETIC_MAX_MINUTES = 15
 RETIC_HOT_C = 36.0
+# Mornings changed on the wall: "skip", or the zones to water then. Kept by
+# the Home Assistant package, which waters them; set with a retic_override event.
+RETIC_OVERRIDES = "sensor.retic_overrides"
+RETIC_OVERRIDE_EVENT = "/api/events/retic_override"
+RETIC_SKIPPED_HERE = "skipped on Cannvas"
+DATE_TEXT = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def retic_overrides(state: dict[str, Any]) -> dict[str, Any]:
+    """Changed mornings by date: "skip", or [{entityId, minutes}] in order."""
+    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+    days = attributes.get("days") if isinstance(attributes.get("days"), dict) else {}
+    out: dict[str, Any] = {}
+    for date, value in days.items():
+        if not isinstance(date, str) or not DATE_TEXT.fullmatch(date):
+            continue
+        if value == "skip":
+            out[date] = "skip"
+        elif isinstance(value, list):
+            zones = [
+                {"entityId": zone["entity"], "minutes": min(int(minutes), RETIC_MAX_MINUTES)}
+                for zone in value
+                if isinstance(zone, dict) and zone.get("entity") in RETIC_ZONE_IDS
+                and (minutes := number(zone.get("minutes"))) is not None and minutes >= 1
+            ]
+            if zones:
+                out[date] = zones
+    return out
 
 
 def retic_daily_weather(state: dict[str, Any]) -> dict[str, dict[str, float | None]]:
@@ -1033,8 +1061,13 @@ def retic_auto_from(days: list[Any], today: Any) -> tuple[Any, str | None]:
     return weekly, "three mornings already this week"
 
 
-def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None) -> list[dict[str, Any]]:
-    """The next few mornings: which zones each should water and for how long, with a reason when none."""
+def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pending: tuple[str, Any] | None = None) -> list[dict[str, Any]]:
+    """The next few mornings: which zones each should water and for how long, with a reason when none.
+
+    `autoZones` is what the schedule alone would do; `zones` is what will
+    happen, after any morning changed on the wall (`override`). `pending` is
+    a change just sent that Home Assistant may not have taken in yet: a
+    (date, value) pair, value "skip", a zone list, or None to clear it."""
     current = (now or datetime.now(timezone.utc)).astimezone(SOLAR_ZONE)
     today = current.date()
     schedule = (by_id.get(RETIC_NEXT_RUN) or {}).get("attributes")
@@ -1062,6 +1095,11 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None) ->
     rain_today = retic_rain_since_midnight(weather_state, current)
     enabled = on_off(by_id.get(RETIC_ENABLED) or {})
     run_days = retic_scheduled_days(by_id.get(RETIC_HISTORY) or {})
+    overrides = retic_overrides(by_id.get(RETIC_OVERRIDES) or {})
+    if pending is not None:
+        overrides.pop(pending[0], None)
+        if pending[1] is not None:
+            overrides[pending[0]] = pending[1]
 
     week = [weather[day]["et"] for day in weather if (today - timedelta(days=7)).isoformat() <= day < today.isoformat() and weather[day]["et"] is not None]
     mean_et = sum(week) / len(week) if week else 5.0
@@ -1087,6 +1125,9 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None) ->
             next_day = None
 
     plan = []
+    # Set days and Manual count from the last run; a changed morning that
+    # waters becomes the new last run.
+    anchor = next_day
     for offset in range(0, RETIC_PLAN_DAYS + 1):
         day = today + timedelta(days=offset)
         at = datetime(day.year, day.month, day.day, start_hour, start_minute, tzinfo=SOLAR_ZONE)
@@ -1105,9 +1146,9 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None) ->
         elif day.month in RETIC_OFF_MONTHS:
             reason = "off for winter"
         elif mode != "smart":
-            if next_day is None:
+            if anchor is None:
                 reason = "nothing scheduled"
-            elif day < next_day or (day - next_day).days % every:
+            elif day < anchor or (day - anchor).days % every:
                 reason = f"every {every} days"
             else:
                 for entity_id, most in zones:
@@ -1152,6 +1193,15 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None) ->
 
         if not upcoming:
             chosen = []
+        auto_zones = chosen
+        override = None
+        changed = overrides.get(day.isoformat()) if upcoming and enabled is not False else None
+        if changed == "skip":
+            chosen, reason, override = [], RETIC_SKIPPED_HERE, "skip"
+        elif changed:
+            chosen, reason, override = [dict(zone) for zone in changed], None, "custom"
+            if mode != "smart":
+                anchor = day
         if chosen:
             run_days = [*(run_days or []), day]
             for item in chosen:
@@ -1165,6 +1215,8 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None) ->
                 "date": day.isoformat(),
                 "at": at.isoformat(),
                 "zones": chosen,
+                "autoZones": auto_zones,
+                "override": override,
                 "totalMinutes": sum(item["minutes"] for item in chosen),
                 "reason": None if chosen else reason,
             })
@@ -1574,6 +1626,40 @@ def retic_recent_runs(config: dict[str, str], current: datetime) -> dict[str, An
                 has_open=any(run["open"] for run in runs),
             )
     return body
+
+
+def retic_plan_change(body: Any, plan: list[dict[str, Any]]) -> tuple[str, dict[str, Any], Any]:
+    """Checks a change to one planned morning from the wall. Returns the date,
+    the retic_override event data, and the new value ("skip", zones, or None
+    for back to the schedule)."""
+    if not isinstance(body, dict):
+        raise ValueError("Send a date and what to do that morning")
+    date = body.get("date")
+    dates = [day["date"] for day in plan]
+    if not isinstance(date, str) or date not in dates:
+        raise ValueError("You can only change the coming mornings on the chart" if dates else "There are no coming mornings to change")
+    if body.get("clear") is True:
+        return date, {"date": date, "action": "clear"}, None
+    if body.get("skip") is True:
+        return date, {"date": date, "action": "skip"}, "skip"
+    zones = body.get("zones")
+    if not isinstance(zones, list):
+        raise ValueError("Send the zones and minutes, skip or clear")
+    chosen: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for zone in zones:
+        entity_id = zone.get("entityId") if isinstance(zone, dict) else None
+        minutes = zone.get("minutes") if isinstance(zone, dict) else None
+        if entity_id not in RETIC_ZONE_IDS or entity_id in seen:
+            raise ValueError("Each zone can only be listed once")
+        if not isinstance(minutes, int) or isinstance(minutes, bool) or not 0 <= minutes <= RETIC_MAX_MINUTES:
+            raise ValueError(f"Minutes must be whole numbers from 0 to {RETIC_MAX_MINUTES}")
+        seen.add(entity_id)
+        if minutes:
+            chosen.append({"entityId": entity_id, "minutes": minutes})
+    if not chosen:
+        return date, {"date": date, "action": "skip"}, "skip"
+    return date, {"date": date, "action": "set", "zones": [{"entity": zone["entityId"], "minutes": zone["minutes"]} for zone in chosen]}, chosen
 
 
 def retic_schedule_setting(body: dict[str, Any]) -> str:
@@ -2567,6 +2653,25 @@ class CannvasHandler(SimpleHTTPRequestHandler):
         except Exception as error:
             self.home_assistant_error(error)
 
+    def post_retic_plan(self) -> None:
+        """Changes one coming morning: its zones and minutes, skip it, or back to the schedule."""
+        config = load_config()
+        if not config:
+            self.send_json(409, {"error": "Home Assistant is not connected"})
+            return
+        try:
+            body = self.read_json()
+            date, event, value = retic_plan_change(body, retic_status(config)["plan"])
+            home_assistant_request(config, RETIC_OVERRIDE_EVENT, event)
+            invalidate_retic_runs_cache()
+            # Home Assistant takes the event in a moment later, so answer
+            # with the change already applied.
+            self.send_json(200, retic_status(config, pending=(date, value)))
+        except ValueError as error:
+            self.send_json(400, {"error": str(error)})
+        except Exception as error:
+            self.home_assistant_error(error)
+
     def post_retic_enabled(self) -> None:
         config = load_config()
         if not config:
@@ -3021,6 +3126,7 @@ class CannvasHandler(SimpleHTTPRequestHandler):
         "/api/retic/queue": post_retic_queue,
         "/api/retic/enabled": post_retic_enabled,
         "/api/retic/schedule": post_retic_schedule,
+        "/api/retic/plan": post_retic_plan,
         "/api/car/mode": post_car_mode,
         "/api/lights/power": post_lights_power,
         "/api/aircon": post_aircon,

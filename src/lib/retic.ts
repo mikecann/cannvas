@@ -80,6 +80,10 @@ export type ReticPlanDay = {
   /** The scheduled start, as a Perth ISO timestamp. */
   at: string;
   zones: ReticQueueItem[];
+  /** What the schedule alone would water that morning, before any change on the wall. */
+  autoZones: ReticQueueItem[];
+  /** Changed on the wall: skipped, or its own zones and minutes. Null when left to the schedule. */
+  override: "skip" | "custom" | null;
   totalMinutes: number;
   /** Why nothing waters, like "a morning off after Monday's watering". Null when it waters. */
   reason: string | null;

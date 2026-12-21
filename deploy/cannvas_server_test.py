@@ -1165,6 +1165,107 @@ class CannvasServerTest(unittest.TestCase):
         plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
         self.assertEqual({day["reason"] for day in plan}, {"waiting for the watering history"})
 
+    RETIC_21_DEC_SHORT = {"valve.retic_back_grass_right": 5.0, "valve.retic_back_grass_left": 0.0, "valve.retic_back_flower_beds": 0.0, "valve.retic_front_garden_beds": 0.0, "valve.retic_front_grass": 0.0}
+
+    def plan_21_dec(self, overrides=None, pending=None, **kwargs):
+        by_id = self.plan_states(short=self.RETIC_21_DEC_SHORT, ran=["2026-12-14", "2026-12-16", "2026-12-17", "2026-12-21"],
+                                 next_run="2026-12-22T22:00:00+00:00", **kwargs)
+        if overrides is not None:
+            by_id["sensor.retic_overrides"] = {"entity_id": "sensor.retic_overrides", "state": str(len(overrides)), "attributes": {"days": overrides}}
+        return self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"), pending)
+
+    def test_retic_plan_skips_a_morning_skipped_on_the_wall(self) -> None:
+        plan = self.plan_21_dec({"2026-12-23": "skip", "2026-12-01": "skip", "bad": "skip"})
+        self.assertEqual(plan[1]["override"], "skip")
+        self.assertEqual(plan[1]["zones"], [])
+        self.assertEqual(plan[1]["totalMinutes"], 0)
+        self.assertEqual(plan[1]["reason"], "skipped on Cannvas")
+        # Auto's own plan for that morning stays visible.
+        self.assertEqual(plan[1]["autoZones"][0], {"entityId": "valve.retic_back_grass_right", "minutes": 15})
+        # Nothing watered Wednesday, so Thursday is free and dry enough.
+        self.assertIsNone(plan[2]["override"])
+        self.assertEqual(plan[2]["zones"][0]["entityId"], "valve.retic_back_grass_right")
+        self.assertEqual(plan[0]["autoZones"], [])
+
+    def test_retic_plan_waters_a_changed_morning_and_counts_it(self) -> None:
+        plan = self.plan_21_dec({"2026-12-22": [{"entity": "valve.retic_front_grass", "minutes": 20}, {"entity": "light.kitchen", "minutes": 5}, {"entity": "valve.retic_back_grass_right", "minutes": 0}]})
+        # Tuesday is Auto's morning off, but the wall's choice wins.
+        self.assertEqual(plan[0]["override"], "custom")
+        self.assertEqual(plan[0]["autoZones"], [])
+        self.assertEqual(plan[0]["zones"], [{"entityId": "valve.retic_front_grass", "minutes": 15}])
+        self.assertEqual(plan[0]["totalMinutes"], 15)
+        self.assertIsNone(plan[0]["reason"])
+        # It counts as a morning watered, so Wednesday becomes the morning off.
+        self.assertEqual(plan[1]["zones"], [])
+        self.assertEqual(plan[1]["reason"], "a morning off after Tuesday's watering")
+        self.assertTrue(plan[2]["zones"])
+
+    def test_retic_plan_takes_in_a_change_home_assistant_has_not_yet(self) -> None:
+        skipped = self.plan_21_dec({}, pending=("2026-12-23", "skip"))
+        self.assertEqual(skipped[1]["override"], "skip")
+        cleared = self.plan_21_dec({"2026-12-23": "skip"}, pending=("2026-12-23", None))
+        self.assertIsNone(cleared[1]["override"])
+        self.assertTrue(cleared[1]["zones"])
+        zones = [{"entityId": "valve.retic_back_grass_left", "minutes": 4}]
+        changed = self.plan_21_dec({}, pending=("2026-12-24", zones))
+        self.assertEqual(changed[2]["zones"], zones)
+
+    def test_retic_plan_ignores_changes_while_switched_off(self) -> None:
+        plan = self.plan_21_dec({"2026-12-22": [{"entity": "valve.retic_front_grass", "minutes": 5}]}, enabled="off")
+        self.assertEqual({day["reason"] for day in plan}, {"the retic is switched off"})
+        self.assertEqual({day["override"] for day in plan}, {None})
+
+    def test_retic_plan_manual_restarts_its_days_from_a_changed_morning(self) -> None:
+        by_id = self.plan_states(short={}, ran=["2026-12-21"], next_run="2026-12-22T22:00:00+00:00", mode="fixed", every=2)
+        by_id["sensor.retic_overrides"] = {"entity_id": "sensor.retic_overrides", "state": "1", "attributes": {"days": {"2026-12-22": [{"entity": "valve.retic_front_grass", "minutes": 5}]}}}
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
+        self.assertEqual([day["totalMinutes"] for day in plan], [5, 0, 65])
+        by_id["sensor.retic_overrides"]["attributes"]["days"] = {"2026-12-23": "skip"}
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
+        self.assertEqual([day["totalMinutes"] for day in plan], [0, 0, 0])
+        self.assertEqual(plan[1]["reason"], "skipped on Cannvas")
+
+    def test_retic_plan_change_checks_dates_zones_and_minutes(self) -> None:
+        plan = [{"date": "2026-12-22"}, {"date": "2026-12-23"}]
+        change = self.module.retic_plan_change
+        self.assertEqual(change({"date": "2026-12-23", "clear": True}, plan), ("2026-12-23", {"date": "2026-12-23", "action": "clear"}, None))
+        self.assertEqual(change({"date": "2026-12-22", "skip": True}, plan)[2], "skip")
+        date, event, value = change({"date": "2026-12-22", "zones": [
+            {"entityId": "valve.retic_front_grass", "minutes": 7}, {"entityId": "valve.retic_back_grass_left", "minutes": 0}]}, plan)
+        self.assertEqual(event, {"date": "2026-12-22", "action": "set", "zones": [{"entity": "valve.retic_front_grass", "minutes": 7}]})
+        self.assertEqual(value, [{"entityId": "valve.retic_front_grass", "minutes": 7}])
+        # Every zone at 0 is a skip.
+        self.assertEqual(change({"date": "2026-12-22", "zones": [{"entityId": "valve.retic_front_grass", "minutes": 0}]}, plan)[1]["action"], "skip")
+        for body in (
+            {"date": "2026-12-21", "skip": True},
+            {"date": "2026-12-25", "skip": True},
+            {"date": "2026-12-22"},
+            {"date": "2026-12-22", "zones": [{"entityId": "valve.retic_front_grass", "minutes": 16}]},
+            {"date": "2026-12-22", "zones": [{"entityId": "valve.retic_front_grass", "minutes": 2.5}]},
+            {"date": "2026-12-22", "zones": [{"entityId": "valve.retic_front_grass", "minutes": True}]},
+            {"date": "2026-12-22", "zones": [{"entityId": "light.kitchen", "minutes": 5}]},
+            {"date": "2026-12-22", "zones": [{"entityId": "valve.retic_front_grass", "minutes": 5}, {"entityId": "valve.retic_front_grass", "minutes": 5}]},
+            [],
+        ):
+            with self.assertRaises(ValueError, msg=str(body)):
+                change(body, plan)
+
+    def test_retic_plan_route_sends_the_change_and_answers_with_it(self) -> None:
+        self.connect_home_assistant()
+        coming = self.retic()["plan"]
+        date = coming[-1]["date"]
+        FakeUpstream.posts.clear()
+        response, body = self.post_json("/api/retic/plan", {"date": date, "zones": [{"entityId": "valve.retic_front_grass", "minutes": 6}]})
+        self.assertEqual(response.status, 200, body)
+        self.assertEqual(FakeUpstream.posts, [("/api/events/retic_override", {"date": date, "action": "set", "zones": [{"entity": "valve.retic_front_grass", "minutes": 6}]})])
+        day = next(day for day in json.loads(body)["plan"] if day["date"] == date)
+        self.assertEqual(day["override"], "custom")
+        self.assertEqual(day["zones"], [{"entityId": "valve.retic_front_grass", "minutes": 6}])
+        response, body = self.post_json("/api/retic/plan", {"date": "2020-01-01", "skip": True})
+        self.assertEqual(response.status, 400)
+        self.assertIn("coming mornings", json.loads(body)["error"])
+        self.assertEqual(len(FakeUpstream.posts), 1)
+
     def test_retic_weather_days_cover_the_chart(self) -> None:
         by_id = self.plan_states(short={}, ran=[], next_run="unknown", codes=True)
         days = self.module.retic_weather_days(by_id["sensor.retic_weather"], datetime.fromisoformat("2026-12-21T10:00:00+08:00").date())
