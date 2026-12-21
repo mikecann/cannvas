@@ -42,12 +42,13 @@ input_text:
 
 # Weather from Open-Meteo, which needs no key: hourly rain from a day ago to a
 # day and a half ahead, and each day's rain and evaporation (FAO ET0) for the
-# last two weeks and the next few days. Each hourly value is the rain in the
+# last two weeks and the next few days (today and three more, for the
+# Cannvas plan), with a weather code for its icons. Each hourly value is the rain in the
 # hour before that time. The URL, with the home location rounded to two
 # decimal places (about 1 km), is in secrets.yaml. In secrets.yaml, with your
 # own rounded coordinates:
 #
-#   retic_open_meteo_url: "https://api.open-meteo.com/v1/forecast?latitude=-31.95&longitude=115.86&hourly=precipitation,precipitation_probability&daily=precipitation_sum,et0_fao_evapotranspiration,temperature_2m_max&past_days=14&forecast_days=3&past_hours=24&forecast_hours=36&timezone=Australia%2FPerth"
+#   retic_open_meteo_url: "https://api.open-meteo.com/v1/forecast?latitude=-31.95&longitude=115.86&hourly=precipitation,precipitation_probability&daily=precipitation_sum,et0_fao_evapotranspiration,temperature_2m_max,weather_code&past_days=14&forecast_days=4&past_hours=24&forecast_hours=36&timezone=Australia%2FPerth"
 #
 # ET0 (FAO-56 reference evaporation) already takes in temperature, wind,
 # humidity and sun. A fetch now and then times out (16 hours of them on 17-18 Nov 2026, which
