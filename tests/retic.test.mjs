@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildReticChartDays, computeChartMaxMinutes, dialBlocksWatering, editQueue, formatBarMinutes, formatRunMinutes, formatRunTime, getZoneColor, minutesLeftLabel, predictedSkip, reticOutlook, runMarks, sameSchedule, scheduleDraft, scheduleLabel, splitRunByPerthDay, startLabel, tapEdit, totalMinutes, zoneMinutesLeft } from "../src/lib/retic.ts";
+import { buildReticChartDays, planDraft, planDraftChanged, planWhy, weatherKind, weekPageEnd, weekRangeLabel, computeChartMaxMinutes, dialBlocksWatering, editQueue, formatBarMinutes, formatRunMinutes, formatRunTime, getZoneColor, minutesLeftLabel, predictedSkip, reticOutlook, runMarks, sameSchedule, scheduleDraft, scheduleLabel, splitRunByPerthDay, startLabel, tapEdit, totalMinutes, zoneMinutesLeft } from "../src/lib/retic.ts";
 import { dailyRain, rainAroundRun } from "../src/lib/reticRain.ts";
 
 const now = Date.parse("2026-09-29T15:20:00+08:00");
@@ -389,4 +389,70 @@ test("splits a run crossing Perth midnight across both days with prorated minute
   assert.equal(days[6].date, "2026-12-05");
   assert.equal(days[6].totalMinutes, 5);
   assert.equal(days[6].avgMm, 3.5);
+});
+
+test("groups WMO weather codes into the chart's icons", () => {
+  assert.equal(weatherKind(0), "sun");
+  assert.equal(weatherKind(2), "partly");
+  assert.equal(weatherKind(3), "cloud");
+  assert.equal(weatherKind(45), "fog");
+  assert.equal(weatherKind(53), "drizzle");
+  assert.equal(weatherKind(63), "rain");
+  assert.equal(weatherKind(81), "rain");
+  assert.equal(weatherKind(95), "storm");
+  assert.equal(weatherKind(null), null);
+});
+
+const planZones = ["valve.retic_back_grass_right", "valve.retic_back_grass_left", "valve.retic_front_grass"];
+const planStatus = (plan) => ({
+  configured: true,
+  zones: planZones.map((entityId, index) => ({ zone: index + 1, entityId, name: `Zone ${index + 1}`, state: "closed", open: false })),
+  schedule: { zones: [{ entityId: planZones[0], minutes: 15 }, { entityId: planZones[1], minutes: 10 }] },
+  plan,
+});
+
+test("the plan sheet starts from the planned minutes, with every zone listed", () => {
+  const day = { date: "2026-12-23", at: "", zones: [{ entityId: planZones[0], minutes: 15 }], totalMinutes: 15, reason: null };
+  assert.deepEqual(planDraft(planStatus([day]), day, false), [
+    { entityId: planZones[0], minutes: 15 },
+    { entityId: planZones[1], minutes: 0 },
+    { entityId: planZones[2], minutes: 0 },
+  ]);
+  assert.equal(planDraftChanged(planDraft(planStatus([day]), day, false), day), false);
+});
+
+test("watering an empty morning starts from each zone's schedule maximum", () => {
+  const day = { date: "2026-12-24", at: "", zones: [], totalMinutes: 0, reason: "a morning off" };
+  assert.deepEqual(planDraft(planStatus([day]), day, true).map(({ minutes }) => minutes), [15, 10, 15]);
+});
+
+test("a skipped morning differs from any minutes, and back from a skip to nothing doesn't", () => {
+  const day = { date: "2026-12-23", at: "", zones: [], totalMinutes: 0, reason: null, override: "skip", autoZones: [{ entityId: planZones[0], minutes: 12 }] };
+  const draft = planDraft(planStatus([day]), day, true);
+  assert.deepEqual(draft.map(({ minutes }) => minutes), [12, 0, 0]);
+  assert.equal(planDraftChanged(draft, day), true);
+  assert.equal(planDraftChanged(planDraft(planStatus([day]), day, false), day), false);
+});
+
+test("says why a morning waters from its weather and the driest zone", () => {
+  const status = { ...planStatus([]), weather: [{ date: "2026-12-23", maxC: 29.8, rainMm: 0, et0Mm: 7.48, code: 0 }], dryness: [{ entityId: planZones[0], shortMm: 5, minutes: 9, triggerMm: 5 }] };
+  assert.equal(planWhy(status, "2026-12-23"), "30°, no rain due, about 7 mm drying. Zone 1 is 5 mm dry now (Auto waters at 5 mm).");
+});
+
+test("pages back a week at a time from the current page's first day", () => {
+  assert.equal(weekPageEnd("2026-12-21", 1), "2026-12-14");
+  assert.equal(weekPageEnd("2026-12-21", 2), "2026-12-07");
+  assert.equal(weekRangeLabel("2026-12-08", "2026-12-14"), "Tue 8 – Mon 14 Dec");
+  assert.equal(weekRangeLabel("2026-11-28", "2026-12-04"), "Sat 28 Nov – Fri 4 Dec");
+});
+
+test("an older week shows seven past days, with planned bars only on coming days", () => {
+  const today = Date.parse("2026-12-21T09:00:00+08:00");
+  const plan = [{ date: "2026-12-23", at: "2026-12-23T06:00:00+08:00", zones: [{ entityId: planZones[0], minutes: 15 }], totalMinutes: 15, reason: null }];
+  const current = buildReticChartDays({ retic: planStatus(plan), rainDays: [], runs: [], willSkip: false, now: today });
+  assert.equal(current.length, 10);
+  assert.deepEqual(current.find((day) => day.date === "2026-12-23").plannedSegments, [{ entityId: planZones[0], minutes: 15 }]);
+  const older = buildReticChartDays({ retic: planStatus(plan), rainDays: [], runs: [], willSkip: false, now: today, endDate: "2026-12-14" });
+  assert.deepEqual(older.map(({ date }) => date), ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]);
+  assert.ok(older.every((day) => !day.isToday && !day.isForecast && day.planned == null));
 });

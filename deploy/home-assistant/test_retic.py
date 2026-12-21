@@ -36,11 +36,14 @@ class Garden:
             return {"sensor.retic_dryness": self.dry.state, "sensor.retic_history": self.history_state,
                     "sensor.retic_dial_position": "run"}.get(key, "")
         states.valve = []
-        states.sensor = SimpleNamespace(retic_weather=self.weather, retic_dryness=self.dry)
+        self.overrides = SimpleNamespace(state="0", attributes={"days": {}})
+        states.sensor = SimpleNamespace(retic_weather=self.weather, retic_dryness=self.dry, retic_overrides=self.overrides,
+                                        retic_next_run=SimpleNamespace(attributes={"start": "06:00", "zones": []}))
         self.log = []
         states.sensor.retic_history = SimpleNamespace(attributes={"log": self.log})
         self.env = Environment(undefined=StrictUndefined, extensions=["jinja2.ext.loopcontrols"])
         self.env.tests["match"] = lambda value, pattern: re.match(pattern, value)
+        self.env.filters.update(as_datetime=parse_datetime, as_local=lambda dt: dt)
         self.env.globals.update(
             now=lambda: self.now, states=states, timedelta=timedelta,
             today_at=lambda time: datetime.combine(self.now.date(), datetime.strptime(time, "%H:%M").time(), self.now.tzinfo),
@@ -119,9 +122,9 @@ class ReticTest(unittest.TestCase):
         earliest = garden.render_value(rule, {})
         garden.env.globals["is_state"] = lambda key, state: False
         for mode in ("smart", "days", "fixed"):
-            self.assertEqual(garden.render_value(allowed, dict(auto_from=earliest, mode=mode)), mode != "smart")
+            self.assertEqual(garden.render_value(allowed, dict(auto_from=earliest, mode=mode, override=None, changed=False)), mode != "smart")
         garden.now += timedelta(days=1)
-        self.assertTrue(garden.render_value(allowed, dict(auto_from=earliest, mode="smart")))
+        self.assertTrue(garden.render_value(allowed, dict(auto_from=earliest, mode="smart", override=None, changed=False)))
 
     def test_unready_history_blocks_auto_until_initialised(self):
         garden = Garden()
@@ -164,7 +167,7 @@ class ReticTest(unittest.TestCase):
         skip = next(action["variables"]["skip"] for action in PACKAGE["automation"][0]["actions"]
                     if "skip" in action.get("variables", {}))
         garden.env.globals["is_state"] = lambda key, state: key == "script.retic_run_queue" and state == "on"
-        self.assertIn("already in progress", garden.render_value(skip, dict(mode="smart"))["reason"])
+        self.assertIn("already in progress", garden.render_value(skip, dict(mode="smart", override=None, changed=False))["reason"])
 
     def test_schedule_boundary(self):
         garden = Garden()
@@ -228,7 +231,7 @@ class ReticTest(unittest.TestCase):
         skip = next(action["variables"]["skip"] for action in PACKAGE["automation"][0]["actions"]
                     if "skip" in action.get("variables", {}))
         garden.env.globals["is_state"] = lambda key, state: key == "input_text.retic_queue" and state == ""
-        reason = garden.render_value(skip, dict(mode="smart", past=0, ahead=0))
+        reason = garden.render_value(skip, dict(mode="smart", past=0, ahead=0, override=None, changed=False))
         self.assertIn("incomplete", reason["reason"])
 
     def test_partial_runs_and_echoes(self):
@@ -261,6 +264,116 @@ class ReticTest(unittest.TestCase):
         for zone in DRY["variables"]["base_setup"]:
             garden.update_balance(900, zone)
         self.assertTrue(garden.predict_next().startswith("2026-12-17"))
+
+
+OVERRIDES = PACKAGE["template"][5]
+WATERING = PACKAGE["automation"][0]
+
+
+class OverrideTest(unittest.TestCase):
+    def change(self, garden, **data):
+        trigger = SimpleNamespace(id="change", event=SimpleNamespace(data=data))
+        context = dict(trigger=trigger, this=garden.overrides)
+        days = garden.render_value(OVERRIDES["variables"]["days"], context)
+        garden.overrides.attributes["days"] = days
+        return days
+
+    def watering_vars(self, garden, **context):
+        garden.env.globals["is_state"] = lambda key, state: (key, state) in {
+            ("input_text.retic_queue", ""), ("input_boolean.retic_enabled", "on"), ("script.retic_run_queue", "off")}
+        variables = next(action["variables"] for action in WATERING["actions"] if "decision" in action.get("variables", {}))
+        values = dict(context)
+        for key in ("override", "changed", "plan", "skip"):
+            values[key] = garden.render_value(variables[key], values)
+        return values
+
+    def test_overrides_set_skip_clear_and_expire(self):
+        garden = Garden()
+        days = self.change(garden, date="2026-12-16", action="set", zones=[
+            dict(entity=FRONT, minutes=20), dict(entity=BACK, minutes=0), dict(entity="light.kitchen", minutes=5),
+            dict(entity=FRONT, minutes=3), dict(entity=BACK, minutes="7")])
+        # Over 15 and 0 minutes, other entities and repeats are dropped.
+        self.assertEqual(days["2026-12-16"], [{"entity": FRONT, "minutes": 3}, {"entity": BACK, "minutes": 7}])
+        self.assertEqual(self.change(garden, date="2026-12-17", action="skip")["2026-12-17"], "skip")
+        # Nothing worth watering counts as a skip.
+        self.assertEqual(self.change(garden, date="2026-12-18", action="set", zones=[dict(entity=FRONT, minutes=0)])["2026-12-18"], "skip")
+        self.assertNotIn("2026-12-17", self.change(garden, date="2026-12-17", action="clear"))
+        # Past and malformed dates are ignored, and old ones drop off.
+        self.assertNotIn("2026-12-14", self.change(garden, date="2026-12-14", action="skip"))
+        self.assertNotIn("16-12-2026", self.change(garden, date="16-12-2026", action="skip"))
+        garden.now += timedelta(days=2)
+        self.assertEqual(sorted(self.change(garden)), ["2026-12-18"])
+
+    def test_next_run_skips_and_follows_changed_mornings(self):
+        garden = Garden()
+        garden.now = garden.now.replace(hour=18)
+        garden.update_balance()
+        self.assertTrue(garden.predict_next().startswith("2026-12-16"))
+        self.change(garden, date="2026-12-16", action="skip")
+        self.assertTrue(garden.predict_next().startswith("2026-12-17"))
+        # A changed morning runs even inside Auto's morning off.
+        garden.log.append(dict(at="2026-12-15T06:00:00+08:00", result="watered"))
+        garden.overrides.attributes["days"] = {}
+        self.assertTrue(garden.predict_next().startswith("2026-12-17"))
+        self.change(garden, date="2026-12-16", action="set", zones=[dict(entity=FRONT, minutes=5)])
+        self.assertTrue(garden.predict_next().startswith("2026-12-16"))
+
+    def test_days_mode_skip_waits_the_usual_days(self):
+        garden = Garden()
+        garden.now = garden.now.replace(hour=18)
+        garden.env.globals["states"].sensor.retic_dryness = garden.dry
+        saved = "06:00;" + FRONT + ":10;2;fixed;normal"
+        states = garden.env.globals["states"]
+        original = states
+        def with_schedule(key):
+            return saved if key == "input_text.retic_schedule" else original(key)
+        with_schedule.valve = original.valve
+        with_schedule.sensor = original.sensor
+        garden.env.globals["states"] = with_schedule
+        garden.log.append(dict(at="2026-12-15T06:00:00+08:00", result="watered"))
+        self.assertTrue(garden.predict_next().startswith("2026-12-17"))
+        self.change(garden, date="2026-12-17", action="skip")
+        self.assertTrue(garden.predict_next().startswith("2026-12-19"))
+        self.change(garden, date="2026-12-16", action="set", zones=[dict(entity=FRONT, minutes=5)])
+        self.assertTrue(garden.predict_next().startswith("2026-12-16"))
+
+    def test_morning_waters_the_change_or_skips(self):
+        garden = Garden()
+        garden.now = garden.now.replace(day=16, hour=6)
+        decision = dict(plan=[dict(entity=FRONT, minutes=4)], rain=False)
+        base = dict(mode="smart", past=None, ahead=None, decision=decision)
+        self.change(garden, date="2026-12-16", action="set", zones=[dict(entity=BACK, minutes=12)])
+        values = self.watering_vars(garden, **base)
+        # No rain data and a stale dryness would skip Auto, not a chosen morning.
+        self.assertEqual(values["plan"], [{"entity": BACK, "minutes": 12}])
+        self.assertEqual(values["skip"], {})
+        self.change(garden, date="2026-12-16", action="skip")
+        values = self.watering_vars(garden, **base)
+        self.assertEqual(values["skip"], {"reason": "skipped on Cannvas", "wet": True})
+        self.change(garden, date="2026-12-16", action="clear")
+        values = self.watering_vars(garden, **base)
+        self.assertEqual(values["plan"], decision["plan"])
+        self.assertIn("rain data", values["skip"]["reason"])
+
+    def test_changed_morning_passes_auto_limit(self):
+        garden = Garden()
+        allowed = next(a["value_template"] for a in WATERING["actions"] if "auto_from" in a.get("value_template", ""))
+        for override, expected in ((None, False), ("skip", True), ([dict(entity=FRONT, minutes=5)], True)):
+            changed = override is not None and override != "skip"
+            self.assertEqual(garden.render_value(allowed, dict(auto_from="2026-12-20", mode="smart", override=override, changed=changed)), expected)
+
+    def test_skipped_morning_is_logged_once_at_the_start_time(self):
+        garden = Garden()
+        logger = next(a for a in PACKAGE["automation"] if a["id"] == "retic_skipped_on_cannvas")
+        trigger, condition = logger["triggers"][0]["value_template"], logger["conditions"][0]["value_template"]
+        garden.now = garden.now.replace(day=16, hour=5, minute=59)
+        self.change(garden, date="2026-12-16", action="skip")
+        self.assertFalse(garden.render_value(trigger, {}))
+        garden.now = garden.now.replace(hour=6, minute=0)
+        self.assertTrue(garden.render_value(trigger, {}))
+        self.assertTrue(garden.render_value(condition, {}))
+        garden.log.append(dict(at="2026-12-16T06:00:00+08:00", result="skipped"))
+        self.assertFalse(garden.render_value(condition, {}))
 
 
 if __name__ == "__main__":

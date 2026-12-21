@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { readJsonResponse } from "./http";
 import type { ReticZoneRun } from "./retic";
 import { usePolling } from "./usePolling";
@@ -9,9 +9,9 @@ const RUNS_INTERVAL_MS = 60 * 1000;
 type ReticRunsResponse = { configured: boolean; runs?: ReticZoneRun[]; earliest?: string; weekEnd?: string };
 
 export type ReticRunsState =
-  | { kind: "loading"; runs: null; fetchedAt: null }
-  | { kind: "ready"; runs: ReticZoneRun[]; fetchedAt: number }
-  | { kind: "error"; runs: ReticZoneRun[] | null; fetchedAt: number | null };
+  | { kind: "loading"; runs: null; fetchedAt: null; earliest?: string | null }
+  | { kind: "ready"; runs: ReticZoneRun[]; fetchedAt: number; earliest?: string | null }
+  | { kind: "error"; runs: ReticZoneRun[] | null; fetchedAt: number | null; earliest?: string | null };
 
 /** Per-zone watering runs for the last seven days, distinguishing loading from an outage. */
 export function useReticRuns() {
@@ -24,7 +24,7 @@ export function useReticRuns() {
         "Couldn't load watering history",
       );
       if (body.configured && Array.isArray(body.runs)) {
-        setRunsState({ kind: "ready", runs: body.runs, fetchedAt: Date.now() });
+        setRunsState({ kind: "ready", runs: body.runs, fetchedAt: Date.now(), earliest: body.earliest ?? null });
       } else {
         setRunsState((current) => ({ kind: "error", runs: current.runs, fetchedAt: current.fetchedAt }));
       }
@@ -35,4 +35,30 @@ export function useReticRuns() {
   }, RUNS_INTERVAL_MS);
 
   return { runsState, refresh };
+}
+
+/** One older week's runs, fetched once when the chart pages back to it. Null while on the current page. */
+export function useReticWeek(weekEnd: string | null) {
+  const [weeks, setWeeks] = useState<Record<string, ReticRunsState>>({});
+  useEffect(() => {
+    if (!weekEnd) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const body = await readJsonResponse<ReticRunsResponse>(
+          await fetch(`/api/retic/runs?weekEnd=${encodeURIComponent(weekEnd)}`, { signal: controller.signal }),
+          "Couldn't load that week",
+        );
+        const state: ReticRunsState = body.configured && Array.isArray(body.runs)
+          ? { kind: "ready", runs: body.runs, fetchedAt: Date.now(), earliest: body.earliest ?? null }
+          : { kind: "error", runs: null, fetchedAt: null };
+        setWeeks((current) => ({ ...current, [weekEnd]: state }));
+      } catch {
+        if (!controller.signal.aborted) setWeeks((current) => ({ ...current, [weekEnd]: { kind: "error", runs: null, fetchedAt: null } }));
+      }
+    })();
+    return () => controller.abort();
+  }, [weekEnd]);
+  if (!weekEnd) return null;
+  return weeks[weekEnd] ?? { kind: "loading", runs: null, fetchedAt: null };
 }

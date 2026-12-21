@@ -317,6 +317,7 @@ template:
           - input_text.retic_schedule
           - sensor.retic_history
           - sensor.retic_dryness
+          - sensor.retic_overrides
     # The schedule, from 1 September to 31 May, in one of three modes:
     #   smart: "Auto" on the wall. Each morning it waters if a zone is dry
     #     enough to need it (see sensor.retic_dryness), with as much as it's
@@ -385,6 +386,13 @@ template:
           {% set weekly = days[2] + timedelta(days=7) if days | length >= 3 else now().date() %}
           {{ ([spaced, weekly] | max).isoformat() if ns.valid else none }}
         {% endif %}
+      # Mornings changed on Cannvas (see sensor.retic_overrides). A skipped
+      # morning never runs. A changed morning always runs, even when Auto
+      # wouldn't water or its morning off and three-in-seven limits say no:
+      # someone chose it on the wall, so their choice wins.
+      overrides: >-
+        {% set days = state_attr('sensor.retic_overrides', 'days') %}
+        {{ days if days is mapping else {} }}
       # Skip when the grass is likely wet already, or about to be.
       skip_past_mm: 3
       skip_forecast_mm: 5
@@ -420,7 +428,7 @@ template:
                schedule can refresh the weather before making its decision. #}
             {% set yesterday = (now().date() - timedelta(days=1)).isoformat() %}
             {% set check = today_at(start) %}
-            {% if today >= auto_from and states('sensor.retic_dryness') < yesterday and check + timedelta(minutes=5) > now() and check.month not in off_months %}
+            {% if today >= auto_from and states('sensor.retic_dryness') < yesterday and check + timedelta(minutes=5) > now() and check.month not in off_months and overrides.get(today) != 'skip' %}
               {% set ns.next = check %}
             {% endif %}
             {% set week_ago = (now().date() - timedelta(days=7)).isoformat() %}
@@ -446,7 +454,11 @@ template:
               {% set et = daily.et0_fao_evapotranspiration[i] if i >= 0 and daily.et0_fao_evapotranspiration[i] is number else mean_et %}
               {% set rain = daily.precipitation_sum[i] if i >= 0 and daily.precipitation_sum[i] is number else 0 %}
               {% set rain = [rain - ns.rain_today, 0] | max if day == 0 else rain %}
-              {% if ns.next is none and date >= auto_from and at + timedelta(minutes=5) > now() and at.month not in off_months %}
+              {% set changed = overrides.get(date) %}
+              {% if ns.next is none and at + timedelta(minutes=5) > now() and changed is not none and changed is not string %}
+                {% set ns.next = at %}
+              {% endif %}
+              {% if ns.next is none and date >= auto_from and at + timedelta(minutes=5) > now() and at.month not in off_months and changed != 'skip' %}
                 {% set high = daily.temperature_2m_max[i] if i >= 0 and daily.temperature_2m_max is defined else none %}
                 {% set hot = high is number and high >= 36 %}
                 {% for zone, mm in ns.mm.items() if mm > 2 * setup[zone].rate and
@@ -467,12 +479,18 @@ template:
              + entries | selectattr('result', 'eq', 'stopped') | selectattr('minutes', 'number') | selectattr('minutes', 'ge', 5) | list
              + entries | selectattr('result', 'eq', 'skipped') | selectattr('wet', 'defined') | selectattr('wet') | list %}
           {% set last = done | map(attribute='at') | map('as_datetime', none) | reject('none') | map('as_local') | max if done else none %}
-          {% set ns = namespace(next=none) %}
+          {% set ns = namespace(next=none, last=last) %}
           {% for day in range(0, 120) %}
             {% set at = today_at(start) + timedelta(days=day) %}
-            {% if ns.next is none and at + timedelta(minutes=5) > now() and at.month not in off_months
-                  and (last is none or (at.date() - last.date()).days >= every) %}
-              {% set ns.next = at %}
+            {% set changed = overrides.get(at.date().isoformat()) %}
+            {% if ns.next is none and at + timedelta(minutes=5) > now() %}
+              {% if changed is not none and changed is not string %}
+                {% set ns.next = at %}
+              {% elif at.month not in off_months and (ns.last is none or (at.date() - ns.last.date()).days >= every) %}
+                {# A morning skipped on Cannvas counts like one skipped for
+                   rain: the next is the usual number of days after it. #}
+                {% if changed == 'skip' %}{% set ns.last = at %}{% else %}{% set ns.next = at %}{% endif %}
+              {% endif %}
             {% endif %}
           {% endfor %}
           {{ ns.next.isoformat() if ns.next else none }}
@@ -528,6 +546,56 @@ template:
               {% endif %}
               {{ (old + [entry])[-40:] }}
             {% endif %}
+
+  # Mornings changed on Cannvas, by local date: "skip", or the zones to water
+  # that morning in order, each {entity, minutes} (1 to 15). Cannvas fires a
+  # retic_override event with {date, action: set|skip|clear, zones}. Each
+  # change counts for that one morning only; past dates drop off just after
+  # midnight and on any reload. Restored across restarts like the history.
+  - triggers:
+      - trigger: event
+        event_type: retic_override
+        id: change
+      - trigger: time
+        at: "00:00:30"
+      - trigger: homeassistant
+        event: start
+      - trigger: event
+        event_type: event_template_reloaded
+    variables:
+      days: >
+        {% set today = now().date().isoformat() %}
+        {% set old = this.attributes.days if this is defined and this.attributes is defined and this.attributes.days is mapping else {} %}
+        {% set ns = namespace(out={}) %}
+        {% set data = trigger.event.data if trigger.id == 'change' else {} %}
+        {% set date = data.date | default('') | string %}
+        {% for day, value in old.items() if day >= today and day != date %}
+          {% set ns.out = dict(ns.out, **{day: value}) %}
+        {% endfor %}
+        {% if date is match('[0-9]{4}-[0-9]{2}-[0-9]{2}$') and date >= today %}
+          {% if data.action | default('') == 'skip' %}
+            {% set ns.out = dict(ns.out, **{date: 'skip'}) %}
+          {% elif data.action | default('') == 'set' %}
+            {% set zs = namespace(list=[], seen=[]) %}
+            {% for zone in data.zones | default([]) if zone is mapping %}
+              {% set entity = zone.entity | default('') | string %}
+              {% set minutes = zone.minutes | int(0) %}
+              {% if entity is match('valve\\.retic_[a-z0-9_]+$') and entity not in zs.seen and 1 <= minutes <= 15 %}
+                {% set zs.seen = zs.seen + [entity] %}
+                {% set zs.list = zs.list + [{'entity': entity, 'minutes': minutes}] %}
+              {% endif %}
+            {% endfor %}
+            {% set ns.out = dict(ns.out, **{date: zs.list if zs.list else 'skip'}) %}
+          {% endif %}
+        {% endif %}
+        {{ ns.out }}
+    sensor:
+      - name: Retic overrides
+        unique_id: retic_overrides
+        icon: mdi:calendar-edit
+        state: "{{ days | length }}"
+        attributes:
+          days: "{{ days }}"
 
 script:
   retic_run_zone:
@@ -960,12 +1028,32 @@ automation:
               {% endif %}
             {% endfor %}
             {{ {'plan': ns.out if mode != 'smart' else (ns.extra if ns.go else []), 'rain': ns.rain and not ns.go} }}
-          plan: "{{ decision.plan }}"
+          # This morning as changed on Cannvas (see sensor.retic_overrides):
+          # 'skip', the zones to water in order, or none when it's left to
+          # the schedule.
+          override: >-
+            {% set days = state_attr('sensor.retic_overrides', 'days') %}
+            {% set today = now().date().isoformat() %}
+            {% set value = days[today] if days is mapping and today in days else none %}
+            {{ value if value == 'skip' or (value is not string and value is iterable and value | length > 0) else none }}
+          changed: "{{ override is not none and override is not string }}"
+          # A changed morning waters its own zones and minutes (still at most
+          # 15, the WX8's limit) instead of what the schedule decided.
+          plan: >-
+            {% if changed %}
+              {% set ns = namespace(out=[]) %}
+              {% for zone in override if zone is mapping and zone.entity is defined and (zone.minutes | int(0)) >= 1 %}
+                {% set ns.out = ns.out + [{'entity': zone.entity, 'minutes': [zone.minutes | int(0), 15] | min}] %}
+              {% endfor %}
+              {{ ns.out }}
+            {% else %}{{ decision.plan }}{% endif %}
           # wet: skipped because the garden doesn't need it, so the next run is
           # the usual number of days away. Any other skip tries again tomorrow.
           skip: >
             {% if is_state('input_boolean.retic_enabled', 'off') %}{{ {'reason': 'the retic is switched off'} }}
-            {% elif mode == 'smart' and (is_state('script.retic_run_queue', 'on')
+            {# Counts like a skip for rain: the next is the usual days away. #}
+            {% elif override == 'skip' %}{{ {'reason': 'skipped on Cannvas', 'wet': true} }}
+            {% elif (mode == 'smart' or changed) and (is_state('script.retic_run_queue', 'on')
                       or not is_state('input_text.retic_queue', '')
                       or is_state('binary_sensor.retic_watering', 'on')
                       or states.valve | selectattr('entity_id', 'match', 'valve[.]retic_') | selectattr('state', 'in', ['open', 'opening']) | list) %}
@@ -973,6 +1061,9 @@ automation:
             {% elif states.valve | selectattr('entity_id', 'match', 'valve[.]retic_') | selectattr('state', 'in', ['unknown', 'unavailable']) | list %}{{ {'reason': "Home Assistant can't read every zone"} }}
             {% elif states('sensor.retic_dial_position') not in ['unknown', 'unavailable'] and states('sensor.retic_dial_position') | lower != 'run' %}{{ {'reason': "the controller's dial is on " ~ states('sensor.retic_dial_position')} }}
             {% elif is_state('binary_sensor.retic_rain_sensor', 'on') %}{{ {'reason': 'the rain sensor is wet', 'wet': true} }}
+            {# A morning changed on Cannvas waters what was chosen, whatever
+               the rain numbers, dryness or Auto's limits say. #}
+            {% elif changed and plan | length > 0 %}{{ {} }}
             {# Fail closed: a missed watering is cheap, watering after heavy rain isn't,
                and the skip reason shows in Cannvas so a dead feed gets noticed. #}
             {% elif past is none or ahead is none %}{{ {'reason': "there's no rain data"} }}
@@ -988,7 +1079,7 @@ automation:
           reason: "{{ skip.reason | default('') }}"
       - condition: template
         value_template: >
-          {{ mode != 'smart' or (auto_from is not none and now().date().isoformat() >= auto_from) }}
+          {{ changed or override == 'skip' or mode != 'smart' or (auto_from is not none and now().date().isoformat() >= auto_from) }}
       # Auto checks every morning it expects to water. When the morning's
       # numbers say nothing needs it after all, that isn't logged as a skip,
       # so the history only shows real decisions.
@@ -1150,3 +1241,39 @@ automation:
         state: "off"
     actions:
       - action: script.retic_close_all
+
+  # sensor.retic_next_run never lands on a morning skipped on Cannvas, so the
+  # scheduled watering doesn't fire then. Log the skip at the start time
+  # instead, so the history shows it and Set days and Manual count it like a
+  # skip for rain. Only once a morning, and not if the schedule logged it.
+  - id: retic_skipped_on_cannvas
+    alias: Retic skipped on Cannvas
+    description: Records a morning skipped on Cannvas in the watering history.
+    mode: single
+    triggers:
+      - trigger: template
+        value_template: >
+          {% set days = state_attr('sensor.retic_overrides', 'days') %}
+          {% set start = state_attr('sensor.retic_next_run', 'start') or '06:00' %}
+          {{ days is mapping and days.get(now().date().isoformat()) == 'skip' and now() >= today_at(start) }}
+    conditions:
+      - condition: template
+        value_template: >
+          {% set log = state_attr('sensor.retic_history', 'log') %}
+          {% set today = now().date().isoformat() %}
+          {{ log is not string and log is iterable
+             and not (log | selectattr('at', 'defined') | map(attribute='at') | select('match', today) | list) }}
+    actions:
+      - variables:
+          at: "{{ today_at(state_attr('sensor.retic_next_run', 'start') or '06:00').isoformat() }}"
+      - action: input_text.set_value
+        target:
+          entity_id: input_text.retic_last_result
+        data:
+          value: "Skipped {{ as_datetime(at).strftime('%a %-d %b, %-I:%M %p') }}: skipped on Cannvas"
+      - event: retic_schedule_result
+        event_data:
+          at: "{{ at }}"
+          result: skipped
+          reason: skipped on Cannvas
+          wet: true

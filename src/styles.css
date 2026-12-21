@@ -1139,6 +1139,35 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .retic-legend { margin-top: 12px; display: flex; flex-wrap: wrap; gap: 26px; color: var(--muted); font-size: 1.15rem; font-weight: 600; }
 .retic-legend span { display: inline-flex; align-items: center; gap: 8px; }
 .retic-swatch { width: 15px; height: 15px; border-radius: 4px; display: inline-block; flex: 0 0 auto; }
+.retic-swatch.planned { background: #d9e8f3; border: 2px dashed #2f7fb8; }
+.retic-chart { touch-action: pan-y; user-select: none; }
+.retic-chart-head { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 6px; }
+.retic-chart-head h3 { margin: 0; display: inline-flex; align-items: center; gap: 10px; font: 700 1.6rem/1.1 "Fraunces", serif; }
+.retic-chart-head h3 .spin { width: 22px; height: 22px; color: var(--muted); }
+.retic-chart-nav { display: flex; align-items: center; gap: 10px; }
+.retic-chart-today { min-height: 58px; padding: 0 20px; border: 1px solid #e2dbd0; border-radius: 29px; background: var(--paper); color: var(--ink); font: 700 1.1rem "DM Sans", sans-serif; cursor: pointer; }
+.retic-chart .planned-seg { opacity: .38; }
+.retic-chart .planned-outline { fill: none; stroke: #2f7fb8; stroke-width: 2.2; stroke-dasharray: 7 5; }
+.retic-chart .bar-minutes.planned { fill: #2f7fb8; }
+.retic-chart .plan-tag rect { fill: #fbefe4; stroke: #e0b48c; stroke-width: 1.4; }
+.retic-chart .plan-tag text { font-size: 14px; font-weight: 700; fill: #a0582a; }
+.retic-chart .plan-tag.skip rect { fill: #efebe5; stroke: #c9c2b6; }
+.retic-chart .plan-tag.skip text { fill: var(--muted); }
+.retic-chart .weather-icon { color: #c98a3a; stroke-width: 1.9; }
+.retic-chart .weather-icon.cloud, .retic-chart .weather-icon.fog { color: #8f9aa5; }
+.retic-chart .weather-icon.drizzle, .retic-chart .weather-icon.rain, .retic-chart .weather-icon.storm { color: #2f7fb8; }
+.retic-chart .weather-temp { font-size: 21px; font-weight: 800; fill: #a0582a; }
+.retic-chart .weather-rain { font-size: 16px; font-weight: 700; fill: #2f7fb8; }
+.retic-plan-card h2 { margin: 0; font: 700 2.1rem/1.1 "Fraunces", serif; letter-spacing: -.02em; }
+.retic-plan-why { margin: 14px 0 6px; padding: 12px 16px; border-radius: 14px; background: #fbefe4; color: #6f4a2a; font-size: 1.1rem; font-weight: 600; line-height: 1.4; }
+.retic-plan-zones { margin: 12px 0 16px; display: flex; flex-direction: column; gap: 10px; }
+.retic-plan-zone { padding: 8px 8px 8px 20px; display: flex; align-items: center; gap: 16px; border: 1px solid #e2dbd0; border-radius: 20px; }
+.retic-plan-zone h3 { margin: 0; font: 700 1.5rem/1.1 "Fraunces", serif; }
+.retic-plan-zone small { display: block; margin-top: 4px; color: #1f6fa6; font-size: 1.05rem; font-weight: 700; }
+.retic-plan-zone.left-out h3 { color: var(--muted); }
+.retic-plan-zone .car-stepper strong { min-width: 120px; font-size: 1.6rem; }
+.retic-plan-water { width: 100%; min-height: 64px; margin: 4px 0 16px; font-size: 1.15rem; }
+.retic-plan-note { margin: 12px 0 0; text-align: center; color: var(--muted); font-size: 1rem; font-weight: 600; }
 
 /* Day detail timeline sheet, opened by tapping any day on the watering graph. */
 .retic-day-card { width: min(92vw, 760px); text-align: left; outline: none; }
