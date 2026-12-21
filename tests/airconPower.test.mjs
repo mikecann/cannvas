@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { estimateRun, estimateText, solarAt, spareAt, sunCoversUntil } from "../src/lib/airconPower.ts";
+import { estimateRun, estimateText, solarAt, spareAt, sunCoversUntil, todayText } from "../src/lib/airconPower.ts";
 
 process.env.TZ = "Australia/Perth";
 const at = (local) => Date.parse(`${local}+08:00`);
@@ -50,4 +50,11 @@ test("when the spare sun stops covering a run", () => {
   // Plenty of sun now: it covers cooling until the afternoon falls away.
   const morning = sunCoversUntil({ ...power, solarKw: 8, houseKw: 0.5, carKw: 0 }, 6.5, at("2026-12-20T13:00"));
   assert.ok(morning > at("2026-12-20T13:00") && morning < at("2026-12-20T14:30"), new Date(morning).toString());
+});
+
+test("the words for what it used today", () => {
+  assert.equal(todayText({ ...power, today: null }), null);
+  assert.equal(todayText({ ...power, today: { kwh: 0, gridKwh: 0 } }), "Not used yet");
+  assert.equal(todayText({ ...power, today: { kwh: 3.4, gridKwh: 0 } }), "3.4 kWh · all from the sun");
+  assert.equal(todayText({ ...power, price: 0.33, today: { kwh: 55.82, gridKwh: 20.84 } }), "56 kWh · 21 from the grid ($6.88)");
 });

@@ -73,6 +73,7 @@ export function airconPower(): AirconPower {
   const hour = (time: string, kw: number) => ({ at: new Date(`2026-12-01T${time}:00+08:00`).toISOString(), kw });
   return {
     configured: true, solarKw: 6.1, houseKw: 0.4, carKw: 1.8, airconKw: 0, fullKw: 6.5, fanKw: 0.6, price: 0.332621,
+    today: { kwh: 9.7, gridKwh: 2.4 },
     forecast: [hour("13:00", 8), hour("14:00", 5.4), hour("15:00", 4.2), hour("16:00", 3.1), hour("17:00", 2), hour("18:00", 1.1), hour("19:00", 0.1), hour("19:27", 0)],
   };
 }

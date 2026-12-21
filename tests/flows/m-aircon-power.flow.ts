@@ -14,7 +14,8 @@ flow("M", "Aircon power view: spare sun, and what a run would cost", async ({ pa
   });
 
   await page.getByRole("radio", { name: "Power" }).click();
-  await step("M-02-power", "The power view", "2pm, the car charging: the spare sun falls through the afternoon, under what cooling needs.", async () => {
+  await step("M-02-power", "The power view", "2pm, the car charging: the spare sun falls through the afternoon, under what cooling needs. Underneath, what the aircon has used today and what the grid part cost.", async () => {
+    await expect(sun.locator(".aircon-today")).toHaveText("Used today9.7 kWh · 2.4 from the grid ($0.80)");
     await expect(sun.getByRole("heading", { name: "Spare sun for the rest of the day" })).toBeVisible();
     await expect(sun.getByRole("img")).toBeVisible();
     await expect(sun.getByText("Cooling needs more than the spare sun right now.")).toBeVisible();

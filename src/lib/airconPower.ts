@@ -19,6 +19,8 @@ export type AirconPower = {
   /** Dollars per kWh from the grid. */
   price?: number;
   forecast?: SolarHour[];
+  /** What it has used since midnight, or null if the history didn't answer. */
+  today?: { kwh: number; gridKwh: number } | null;
 };
 
 export type RunEstimate = { kwh: number; gridKwh: number; cost: number };
@@ -85,9 +87,21 @@ export function forecastEnd(power: AirconPower, now: number) {
 }
 
 /** "13 kWh · 6 from the grid ($2.00)" */
+function kwhText(kwh: number) {
+  return kwh < 10 ? kwh.toFixed(1) : String(Math.round(kwh));
+}
+
 export function estimateText({ kwh, gridKwh, cost }: RunEstimate) {
-  const total = `About ${kwh < 10 ? kwh.toFixed(1) : Math.round(kwh)} kWh`;
+  const total = `About ${kwhText(kwh)} kWh`;
   if (gridKwh < 0.1) return { total, grid: "All from the sun", fromGrid: false };
-  const grid = gridKwh < 10 ? gridKwh.toFixed(1) : String(Math.round(gridKwh));
-  return { total, grid: `${grid} from the grid ($${cost.toFixed(2)})`, fromGrid: true };
+  return { total, grid: `${kwhText(gridKwh)} from the grid ($${cost.toFixed(2)})`, fromGrid: true };
+}
+
+/** "14 kWh · 3.2 from the grid ($1.06)" for what it has used today. */
+export function todayText(power: AirconPower) {
+  const today = power.today;
+  if (!today) return null;
+  if (today.kwh < 0.05) return "Not used yet";
+  const grid = today.gridKwh < 0.1 ? "all from the sun" : `${kwhText(today.gridKwh)} from the grid ($${(today.gridKwh * (power.price ?? 0)).toFixed(2)})`;
+  return `${kwhText(today.kwh)} kWh · ${grid}`;
 }

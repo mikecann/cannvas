@@ -1,7 +1,7 @@
 import { Droplets, Fan, Flame, LoaderCircle, Minus, Plus, Snowflake } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { DialogBackdrop } from "../components/DialogBackdrop";
-import { type AirconPower, drawKw, estimateRun, estimateText, forecastEnd, sunCoversUntil } from "../lib/airconPower";
+import { type AirconPower, drawKw, estimateRun, estimateText, forecastEnd, sunCoversUntil, todayText } from "../lib/airconPower";
 import { useAirconPower } from "../lib/useAirconPower";
 import { AirconSunChart } from "./AirconSunChart";
 import { errorText, readJsonResponse } from "../lib/http";
@@ -377,6 +377,7 @@ function AirconSunCard({ power, mode, running, now }: { power: AirconPower; mode
     const fanUntil = sunCoversUntil(power, drawKw(power, "fan_only"), now);
     if (fanUntil > now) detail = `Fan only (${drawKw(power, "fan_only")} kW) runs on the sun until about ${clockText(new Date(fanUntil))}.`;
   }
+  const today = todayText(power);
   const using = running && power.airconKw != null ? `Using ${power.airconKw.toFixed(1)} kW right now` : null;
 
   return (
@@ -388,6 +389,12 @@ function AirconSunCard({ power, mode, running, now }: { power: AirconPower; mode
         {verdict}
         {detail && <small>{detail}</small>}
       </div>
+      {today && (
+        <div className="aircon-today">
+          <span>Used today</span>
+          <strong>{today}</strong>
+        </div>
+      )}
     </div>
   );
 }
