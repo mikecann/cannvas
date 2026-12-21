@@ -1,4 +1,4 @@
-import { ChevronLeft, ChevronRight, CircleCheck, Info, ListX, LoaderCircle, Minus, Plus, RotateCcw, Settings, Square, TriangleAlert } from "lucide-react";
+import { ChevronLeft, ChevronRight, CircleCheck, Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudRain, CloudSun, Info, ListX, LoaderCircle, Minus, Plus, RotateCcw, Settings, Square, Sun, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorText, readJsonResponse } from "../lib/http";
 import {
@@ -12,7 +12,18 @@ import {
   formatRunTime,
   getZoneColor,
   minutesLeftLabel,
+  perthDate,
+  planDraft,
+  planDraftChanged,
+  planWhy,
   predictedSkip,
+  type ReticPlanDay,
+  type ReticPlanEdit,
+  type ReticWeatherDay,
+  type WeatherKind,
+  weatherKind,
+  weekPageEnd,
+  weekRangeLabel,
   type ReticChartDay,
   type ReticOutlook,
   reticOutlook,
@@ -33,9 +44,10 @@ import {
   zoneMinutesLeft,
 } from "../lib/retic";
 import { dailyRain, type HourlyRain, rainAroundRun } from "../lib/reticRain";
+import { useMinuteClock } from "../lib/useMinuteClock";
 import { useRetic } from "../lib/useRetic";
 import { useReticRain } from "../lib/useReticRain";
-import { type ReticRunsState, useReticRuns } from "../lib/useReticRuns";
+import { type ReticRunsState, useReticRuns, useReticWeek } from "../lib/useReticRuns";
 
 type QueueEdit = { id: number; edit: ReticQueueEdit };
 
@@ -47,6 +59,7 @@ export function ReticApp() {
   const { state, refresh } = useRetic(5000);
   const rain = useReticRain();
   const { runsState, refresh: refreshRuns } = useReticRuns();
+  const clock = useMinuteClock();
   // Edits sent but not yet seen in a refresh, laid over the queue so taps show at once.
   const [edits, setEdits] = useState<QueueEdit[]>([]);
   // The zone a tap is starting, until it opens.
@@ -59,6 +72,10 @@ export function ReticApp() {
   const [panel, setPanel] = useState<"info" | "edit" | null>(null);
   // The day tapped on the 7-day graph to view its section-by-section timeline.
   const [selectedDate, setSelectedDate] = useState<string | null>(null);
+  // A coming morning tapped to see or change its plan.
+  const [planDate, setPlanDate] = useState<string | null>(null);
+  // Weeks back from the current page (0): the chart swipes a week at a time.
+  const [page, setPage] = useState(0);
   // Zones observed closed since the last successful /api/retic/runs fetch, so a
   // stale open history row never flips back to "Watering now" on a later run.
   const [closedTracker, setClosedTracker] = useState<{ fetchedAt: number | null; closed: string[] }>({ fetchedAt: null, closed: [] });
@@ -171,12 +188,38 @@ export function ReticApp() {
   const waitingCount = running ? Math.max(queue.length - 1, 0) : queue.length;
   const runRain = retic && rain ? rainAroundRun(rain, retic.schedule?.nextRun ?? null) : null;
   const willSkip = retic ? predictedSkip(retic, runRain) != null : false;
-  const chartDays = retic?.configured ? buildReticChartDays({ retic, rainDays: rain ? dailyRain(rain) : [], runs: runsState.runs, willSkip }) : [];
+  // Ticks each minute, so the chart rolls over to the new day by itself.
+  const today = perthDate(clock.getTime());
+  const weekEnd = page > 0 ? weekPageEnd(today, page) : null;
+  const week = useReticWeek(weekEnd);
+  const earliest = runsState.earliest ?? null;
+  const canGoBack = earliest != null && weekPageEnd(today, page + 1) >= earliest;
+  const pageRuns = week ? week.runs : runsState.runs;
+  const chartDays = retic?.configured
+    ? buildReticChartDays({ retic, rainDays: rain ? dailyRain(rain) : [], runs: pageRuns, willSkip, endDate: weekEnd ?? undefined })
+    : [];
+  const pageState: ReticRunsState = week ?? runsState;
 
   function openDayDetail(date: string) {
+    const day = chartDays.find((candidate) => candidate.date === date);
+    // A coming morning (or today's, before it starts) opens its plan instead of its history.
+    if (day && (day.isForecast || (day.isToday && day.planned && day.runs.length === 0))) {
+      setPlanDate(date);
+      return;
+    }
     setSelectedDate(date);
-    void refreshRuns();
+    if (page === 0) void refreshRuns();
   }
+
+  const pager: ChartPager = {
+    title: page === 0 ? "This week" : chartDays.length ? weekRangeLabel(chartDays[0].date, chartDays[chartDays.length - 1].date) : "",
+    canBack: canGoBack,
+    canForward: page > 0,
+    loading: week?.kind === "loading",
+    onBack: () => { if (canGoBack) setPage(page + 1); },
+    onForward: () => { if (page > 0) setPage(page - 1); },
+    onToday: page > 0 ? () => setPage(0) : null,
+  };
 
   return (
     <section className="retic-app">
@@ -191,6 +234,7 @@ export function ReticApp() {
             retic={retic}
             rain={rain}
             chartDays={chartDays}
+            pager={pager}
             switchPending={switchPending}
             onSwitch={(enabled) => void setEnabled(enabled)}
             onInfo={() => setPanel("info")}
@@ -242,10 +286,19 @@ export function ReticApp() {
               retic={retic}
               days={chartDays}
               selectedDate={selectedDate}
-              runsState={runsState}
+              runsState={pageState}
               closedSinceFetch={closedTracker.fetchedAt === runsState.fetchedAt ? closedTracker.closed : []}
               onSelectDate={setSelectedDate}
               onClose={() => setSelectedDate(null)}
+            />
+          )}
+          {planDate && (
+            <PlanDialog
+              key={planDate}
+              retic={retic}
+              date={planDate}
+              refresh={refresh}
+              onClose={() => setPlanDate(null)}
             />
           )}
         </>
@@ -254,10 +307,22 @@ export function ReticApp() {
   );
 }
 
-function AnswerCard({ retic, rain, chartDays, switchPending, onSwitch, onInfo, onSettings, onSelectDay }: {
+type ChartPager = {
+  title: string;
+  canBack: boolean;
+  canForward: boolean;
+  loading: boolean;
+  onBack: () => void;
+  onForward: () => void;
+  /** Set while showing an older week. */
+  onToday: (() => void) | null;
+};
+
+function AnswerCard({ retic, rain, chartDays, pager, switchPending, onSwitch, onInfo, onSettings, onSelectDay }: {
   retic: ReticStatus;
   rain: HourlyRain | null;
   chartDays: ReticChartDay[];
+  pager: ChartPager;
   /** The state the switch is being moved to, or null. */
   switchPending: boolean | null;
   onSwitch: (enabled: boolean) => void;
@@ -282,7 +347,7 @@ function AnswerCard({ retic, rain, chartDays, switchPending, onSwitch, onInfo, o
           <MasterSwitch enabled={retic.enabled ?? null} pending={switchPending} onChange={onSwitch} />
         </div>
       </div>
-      <WateringChart days={chartDays} onSelectDay={onSelectDay} />
+      <WateringChart days={chartDays} pager={pager} onSelectDay={onSelectDay} />
     </article>
   );
 }
@@ -351,16 +416,105 @@ function describeDayButton(day: ReticChartDay): string {
   return parts.join(", ");
 }
 
-function WateringChart({ days, onSelectDay }: { days: ReticChartDay[]; onSelectDay: (date: string) => void }) {
-  const maxMinutes = computeChartMaxMinutes(days);
+// Below the day labels: each day's weather icon, top temperature and any rain.
+const WEATHER_ROW = 104;
+const WEATHER_ICONS: Record<WeatherKind, typeof Sun> = {
+  sun: Sun,
+  partly: CloudSun,
+  cloud: Cloud,
+  fog: CloudFog,
+  drizzle: CloudDrizzle,
+  rain: CloudRain,
+  storm: CloudLightning,
+};
+const WEATHER_WORDS: Record<WeatherKind, string> = {
+  sun: "sunny",
+  partly: "partly cloudy",
+  cloud: "cloudy",
+  fog: "foggy",
+  drizzle: "drizzle",
+  rain: "rain",
+  storm: "storms",
+};
+// A sideways swipe this far turns the page; shorter ones are taps.
+const SWIPE_PX = 60;
+
+function describeWeather(weather: ReticWeatherDay | null): string | null {
+  if (!weather) return null;
+  const kind = weatherKind(weather.code);
+  const parts = [kind ? WEATHER_WORDS[kind] : null, weather.maxC != null ? `top of ${Math.round(weather.maxC)}°` : null].filter(Boolean);
+  return parts.length ? parts.join(", ") : null;
+}
+
+function describePlanned(day: ReticChartDay): string | null {
+  const planned = day.planned;
+  if (!planned) return null;
+  if (planned.override === "skip") return "skipped from Cannvas";
+  if (planned.totalMinutes > 0) return `${planned.override === "custom" ? "changed on Cannvas, " : ""}about ${formatRunMinutes(planned.totalMinutes)} planned`;
+  return planned.reason ? `nothing planned, ${planned.reason}` : "nothing planned";
+}
+
+function showsRainPill(day: ReticChartDay): boolean {
+  return day.rainMm != null && day.rainMm >= 0.1 && day.weather?.rainMm == null;
+}
+
+function WateringChart({ days, pager, onSelectDay }: { days: ReticChartDay[]; pager: ChartPager; onSelectDay: (date: string) => void }) {
+  const maxMinutes = computeChartMaxMinutes(days.map((day) => ({ totalMinutes: Math.max(day.totalMinutes, day.planned?.totalMinutes ?? 0) })));
   const column = CHART.plot / Math.max(days.length, 1);
   const base = CHART.top + CHART.height;
   const todayIndex = days.findIndex((day) => day.isToday);
   const forecastStart = todayIndex >= 0 ? (todayIndex + 1) * column + 2 : null;
+  const hasWeather = days.some((day) => day.weather);
+  const swipe = useRef<{ x: number; y: number } | null>(null);
+  // Set by a swipe so the column under the finger doesn't also open.
+  const swiped = useRef(false);
+
+  function stack(segments: { entityId: string; minutes: number }[]) {
+    let yCursor = base;
+    const rects = segments.map((segment, segIndex) => {
+      const rawHeight = Math.max(4, (segment.minutes / maxMinutes) * CHART.height);
+      const y = Math.max(CHART.top, yCursor - rawHeight);
+      const height = Math.max(2, yCursor - y - 2);
+      yCursor = y;
+      return { entityId: segment.entityId, y, height, radius: segIndex === segments.length - 1 ? 7 : 2 };
+    });
+    return { rects, top: yCursor };
+  }
+
+  function select(date: string) {
+    if (swiped.current) return;
+    onSelectDay(date);
+  }
 
   return (
-    <div className="retic-chart">
-      <svg viewBox={`0 0 ${CHART.width} ${base + 56}`} role="group" aria-label="Watering each day for the last seven days and the next three">
+    <div
+      className="retic-chart"
+      onPointerDown={(event) => {
+        swiped.current = false;
+        swipe.current = { x: event.clientX, y: event.clientY };
+      }}
+      onPointerUp={(event) => {
+        const start = swipe.current;
+        swipe.current = null;
+        if (!start) return;
+        const dx = event.clientX - start.x;
+        if (Math.abs(dx) < SWIPE_PX || Math.abs(dx) < Math.abs(event.clientY - start.y)) return;
+        swiped.current = true;
+        // Swiping right reaches back in time, like turning back a page.
+        if (dx > 0) pager.onBack();
+        else pager.onForward();
+      }}
+      onPointerCancel={() => { swipe.current = null; }}
+    >
+      <div className="retic-chart-head">
+        <h3>{pager.title}{pager.loading && <LoaderCircle className="spin" aria-hidden="true" />}</h3>
+        <div className="retic-chart-nav">
+          {pager.onToday && <button className="retic-chart-today" onClick={pager.onToday}>Back to today</button>}
+          <button className="retic-day-step" onClick={pager.onBack} disabled={!pager.canBack} aria-label="Earlier week"><ChevronLeft aria-hidden="true" /></button>
+          <button className="retic-day-step" onClick={pager.onForward} disabled={!pager.canForward} aria-label="Later week"><ChevronRight aria-hidden="true" /></button>
+        </div>
+      </div>
+      <svg viewBox={`0 0 ${CHART.width} ${base + 56 + (hasWeather ? WEATHER_ROW : 0)}`} role="group" aria-label={`Watering each day, ${pager.title.toLowerCase()}`}>
         <defs><clipPath id="retic-half-drop"><rect x="0" y="12.5" width="24" height="12" /></clipPath></defs>
         {forecastStart != null && forecastStart < CHART.plot - 4 && (
           <rect className="forecast-box" x={forecastStart} y={CHART.top - 10} width={CHART.plot - forecastStart - 2} height={CHART.height + 10} rx={12} />
@@ -378,31 +532,31 @@ function WateringChart({ days, onSelectDay }: { days: ReticChartDay[]; onSelectD
         {days.map((day, index) => {
           const cx = index * column + column / 2;
           const x = cx - CHART.bar / 2;
-          let yCursor = base;
-          const segments = day.segments.map((segment, segIndex) => {
-            const rawHeight = Math.max(4, (segment.minutes / maxMinutes) * CHART.height);
-            const y = Math.max(CHART.top, yCursor - rawHeight);
-            const actualHeight = Math.max(2, yCursor - y - 2);
-            yCursor = y;
-            return {
-              entityId: segment.entityId,
-              y,
-              height: actualHeight,
-              radius: segIndex === day.segments.length - 1 ? 7 : 2,
-            };
-          });
-          const hasBar = day.totalMinutes > 0 && segments.length > 0;
+          const actual = stack(day.segments);
+          const hasBar = day.totalMinutes > 0 && actual.rects.length > 0;
+          // A coming morning (or today's, before it starts) shows what the schedule plans, paler and dashed.
+          const plan = !hasBar && day.planned && day.plannedSegments.length > 0 ? stack(day.plannedSegments) : null;
+          const override = day.planned?.override ?? null;
+          // The plan replaces the old "next" droplet; other marks still show as before.
+          const mark = day.planned && (day.mark === "next" || day.mark === "next-skip") ? null : day.mark;
+          const yCursor = plan ? plan.top : actual.top;
           // Show any schedule mark when no valve bar exists, and keep unrepresented schedule marks
           // (skipped, or watered/stopped whose valve history is missing) visible above manual bars.
-          const showEmptyMark = !hasBar && day.mark != null;
-          const showScheduleMarkOnBar = hasBar && hasMissingScheduleMark(day) && day.mark != null;
-          const hasRain = day.rainMm != null && day.rainMm >= 0.1;
+          const showEmptyMark = !hasBar && !plan && mark != null;
+          const showScheduleMarkOnBar = hasBar && hasMissingScheduleMark(day) && mark != null;
+          // The weather row says the day's rain, so the pill only shows for days without one.
+          const hasRain = showsRainPill(day);
           const markOnBarY = yCursor - 40;
-          const rainY = hasBar
-            ? (showScheduleMarkOnBar ? yCursor - 79 : yCursor - 56)
-            : showEmptyMark
+          const tagY = (plan || hasBar ? yCursor - 44 : base - 30);
+          const rainY = hasBar || plan
+            ? (showScheduleMarkOnBar || override ? yCursor - 79 : yCursor - 56)
+            : showEmptyMark || override
               ? base - 76
               : base - 38;
+          const weather = day.weather;
+          const kind = weatherKind(weather?.code);
+          const Icon = kind ? WEATHER_ICONS[kind] : null;
+          const label = [describeDayButton(day), describePlanned(day), describeWeather(weather)].filter(Boolean).join(", ");
 
           return (
             <g
@@ -410,8 +564,8 @@ function WateringChart({ days, onSelectDay }: { days: ReticChartDay[]; onSelectD
               className={`day-col${day.isToday ? " is-today" : ""}`}
               role="button"
               tabIndex={0}
-              aria-label={describeDayButton(day)}
-              onClick={() => onSelectDay(day.date)}
+              aria-label={label}
+              onClick={() => select(day.date)}
               onKeyDown={(event) => {
                 if (event.key === "Enter" || event.key === " ") {
                   event.preventDefault();
@@ -419,25 +573,27 @@ function WateringChart({ days, onSelectDay }: { days: ReticChartDay[]; onSelectD
                 }
               }}
             >
-              <rect className="col-hit" x={index * column + 3} y={4} width={column - 6} height={base + 48} rx={14} />
-              {segments.map((segment) => (
-                <rect
-                  key={segment.entityId}
-                  x={x}
-                  y={segment.y}
-                  width={CHART.bar}
-                  height={segment.height}
-                  rx={segment.radius}
-                  fill={getZoneColor(segment.entityId)}
-                />
+              <rect className="col-hit" x={index * column + 3} y={4} width={column - 6} height={base + 48 + (hasWeather ? WEATHER_ROW : 0)} rx={14} />
+              {actual.rects.map((segment) => (
+                <rect key={segment.entityId} x={x} y={segment.y} width={CHART.bar} height={segment.height} rx={segment.radius} fill={getZoneColor(segment.entityId)} />
               ))}
-              {hasBar && (
-                <text className="bar-minutes" x={cx} y={yCursor - 10} textAnchor="middle">
-                  {formatBarMinutes(day.totalMinutes)}
+              {plan && plan.rects.map((segment) => (
+                <rect key={segment.entityId} className="planned-seg" x={x} y={segment.y} width={CHART.bar} height={segment.height} rx={segment.radius} fill={getZoneColor(segment.entityId)} />
+              ))}
+              {plan && <rect className="planned-outline" x={x - 4} y={plan.top - 4} width={CHART.bar + 8} height={base - plan.top + 4} rx={10} />}
+              {(hasBar || plan) && (
+                <text className={`bar-minutes${plan ? " planned" : ""}`} x={cx} y={yCursor - 10} textAnchor="middle">
+                  {plan ? `~${formatBarMinutes(day.planned?.totalMinutes ?? 0)}` : formatBarMinutes(day.totalMinutes)}
                 </text>
               )}
-              {showScheduleMarkOnBar && day.mark && <MarkIcon kind={day.mark} x={cx} y={markOnBarY} size={22} />}
-              {showEmptyMark && day.mark && <MarkIcon kind={day.mark} x={cx} y={base - 25} />}
+              {override && (
+                <g className={`plan-tag ${override}`}>
+                  <rect x={cx - 40} y={tagY - 20} width={80} height={26} rx={13} />
+                  <text x={cx} y={tagY - 2} textAnchor="middle">{override === "skip" ? "skipped" : "changed"}</text>
+                </g>
+              )}
+              {showScheduleMarkOnBar && mark && <MarkIcon kind={mark} x={cx} y={markOnBarY} size={22} />}
+              {showEmptyMark && mark && <MarkIcon kind={mark} x={cx} y={base - 25} />}
               {hasRain && day.rainMm != null && (
                 <g>
                   <rect className={day.isForecast ? "rain-pill forecast" : "rain-pill"} x={cx - 28} y={rainY} width={56} height={24} rx={12} />
@@ -452,14 +608,26 @@ function WateringChart({ days, onSelectDay }: { days: ReticChartDay[]; onSelectD
               ) : (
                 <text className="dow-label" x={cx} y={base + 35} textAnchor="middle">{day.shortLabel}</text>
               )}
+              {weather && (
+                <g className="weather-cell">
+                  {Icon && <Icon className={`weather-icon ${kind}`} x={cx - 17} y={base + 56} width={34} height={34} aria-hidden="true" />}
+                  {weather.maxC != null && <text className="weather-temp" x={cx} y={base + 116} textAnchor="middle">{Math.round(weather.maxC)}°</text>}
+                  {weather.rainMm != null && weather.rainMm >= 0.1 && (
+                    <text className="weather-rain" x={cx} y={base + 142} textAnchor="middle">{weather.rainMm < 1 ? weather.rainMm.toFixed(1) : Math.round(weather.rainMm)} mm</text>
+                  )}
+                </g>
+              )}
             </g>
           );
         })}
       </svg>
       <div className="retic-legend">
-        {LEGEND_ITEMS.map(([color, label]) => (
+        {LEGEND_ITEMS.filter(([, label]) => label !== "Rain" || days.some(showsRainPill)).map(([color, label]) => (
           <span key={label}><i className="retic-swatch" style={{ background: color }} aria-hidden="true" />{label}</span>
         ))}
+        {days.some((day) => day.plannedSegments.length > 0) && (
+          <span><i className="retic-swatch planned" aria-hidden="true" />Planned</span>
+        )}
       </div>
     </div>
   );
@@ -690,6 +858,155 @@ function DayRunsDialog({ retic, days, selectedDate, runsState, closedSinceFetch,
       </section>
     </div>
   );
+}
+
+/** "Wed 23 Dec · 6 am" for a coming morning. */
+function planDayLabel(date: string, at: string | null, start: string | null): string {
+  const noon = Date.parse(`${date}T12:00:00+08:00`);
+  const day = new Intl.DateTimeFormat("en-AU", { timeZone: "Australia/Perth", weekday: "short", day: "numeric", month: "short" }).format(noon).replace(",", "");
+  const time = at ? formatRunTime(at).replace(":00", "") : startLabel(start)?.replace(":00", "") ?? null;
+  return time ? `${day} · ${time}` : day;
+}
+
+/** A coming morning: what Auto plans and why, with each zone's minutes to change, or the morning to skip. */
+function PlanDialog({ retic, date, refresh, onClose }: {
+  retic: ReticStatus;
+  date: string;
+  refresh: () => Promise<void>;
+  onClose: () => void;
+}) {
+  const planned: ReticPlanDay | null = (retic.plan ?? []).find((day) => day.date === date) ?? null;
+  const override = planned?.override ?? null;
+  const plannedZones = override === "skip" ? [] : planned?.zones ?? [];
+  const emptyAtFirst = plannedZones.every(({ minutes }) => minutes <= 0) && override !== "skip";
+  // An empty morning shows why first, and only offers minutes once someone asks to water it.
+  const [editing, setEditing] = useState(!emptyAtFirst || override === "custom");
+  const [draft, setDraft] = useState(() => planDraft(retic, planned, emptyAtFirst));
+  const [saving, setSaving] = useState<"save" | "skip" | "clear" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const dialogRef = useRef<HTMLElement>(null);
+  const names = new Map((retic.zones ?? []).map(({ entityId, name }) => [entityId, name]));
+  const auto = planned?.autoZones ?? (override ? [] : plannedZones);
+  const dirty = editing && planDraftChanged(draft, planned);
+  const busy = saving != null;
+  const total = draft.reduce((sum, { minutes }) => sum + minutes, 0);
+  const title = planDayLabel(date, planned?.at ?? null, retic.schedule?.start ?? null);
+  const status = override === "skip"
+    ? "Skipped from Cannvas"
+    : override === "custom"
+      ? `Changed on Cannvas · ${formatRunMinutes(planned?.totalMinutes ?? 0)}`
+      : plannedZones.length
+        ? `Planned by Auto · ~${formatRunMinutes(planned?.totalMinutes ?? 0)}`
+        : "Nothing planned";
+  // Leaving is safe while nothing's changed; otherwise only Cancel, Done or a save closes it.
+  const canDismiss = !busy && !dirty;
+  const dismiss = useRef(onClose);
+  useEffect(() => {
+    dismiss.current = canDismiss ? onClose : () => {};
+  });
+
+  useEffect(() => {
+    dialogRef.current?.focus();
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") dismiss.current();
+    }
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, []);
+
+  async function send(kind: "save" | "skip" | "clear") {
+    const zones = draft.filter(({ minutes }) => minutes > 0);
+    const edit: ReticPlanEdit = kind === "clear" ? { date, clear: true }
+      : kind === "skip" || zones.length === 0 ? { date, skip: true }
+      : { date, zones };
+    setError(null);
+    setSaving(kind);
+    try {
+      await readJsonResponse(await fetch("/api/retic/plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(edit),
+        signal: AbortSignal.timeout(SAVE_LIMIT_MS),
+      }), "Home Assistant didn't answer");
+      await refresh();
+      onClose();
+    } catch (requestError) {
+      setSaving(null);
+      setError(requestError instanceof DOMException ? "Home Assistant didn't answer" : errorText(requestError, "Home Assistant didn't answer"));
+    }
+  }
+
+  function setMinutes(entityId: string, by: number) {
+    setDraft(draft.map((zone) => (zone.entityId === entityId ? { ...zone, minutes: Math.max(0, Math.min(15, zone.minutes + by)) } : zone)));
+  }
+
+  return (
+    <div className="dialog-backdrop" role="presentation" onPointerDown={() => dismiss.current()}>
+      <section
+        ref={dialogRef}
+        tabIndex={-1}
+        className="dialog-card retic-day-card retic-plan-card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="retic-plan-title"
+        onPointerDown={(event) => event.stopPropagation()}
+      >
+        <h2 id="retic-plan-title">{title}</h2>
+        <p className="retic-day-summary">{editing && dirty ? `Your change · ${total ? formatRunMinutes(total) : "nothing"}` : status}</p>
+        <p className="retic-plan-why">{planWhy(retic, date)}</p>
+        {!editing ? (
+          <>
+            <p className="retic-day-empty">{override === "skip" ? "This morning won't water. Auto plans the mornings after it as usual." : planned?.reason ? capitaliseText(planned.reason) : "Auto doesn't expect the garden to need water this morning."}</p>
+            <button className="button secondary retic-plan-water" onClick={() => { setDraft(planDraft(retic, planned, true)); setEditing(true); }} disabled={busy}>Water this morning</button>
+          </>
+        ) : (
+          <div className="retic-plan-zones">
+            {draft.map(({ entityId, minutes }) => {
+              const autoMinutes = auto.find((zone) => zone.entityId === entityId)?.minutes ?? 0;
+              const name = names.get(entityId) ?? entityId;
+              return (
+                <div key={entityId} className={`retic-plan-zone${minutes ? "" : " left-out"}`}>
+                  <div className="retic-edit-zone-text">
+                    <h3>{name}</h3>
+                    <small>{autoMinutes ? `Auto ${autoMinutes}${autoMinutes >= 15 ? " (most)" : ""}` : "Auto: not this morning"}</small>
+                  </div>
+                  <div className="car-stepper">
+                    <button aria-label={`Less for ${name}`} disabled={busy || minutes <= 0} onClick={() => setMinutes(entityId, -1)}><Minus /></button>
+                    <strong aria-label={`${name}: ${minutes} minutes`}>{minutes ? `${minutes} min` : "Off"}</strong>
+                    <button aria-label={`More for ${name}`} disabled={busy || minutes >= 15} onClick={() => setMinutes(entityId, 1)}><Plus /></button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {error && <p className="retic-edit-error" role="alert">{error}</p>}
+        <div className="retic-info-actions">
+          {override ? (
+            <button className="button secondary" onClick={() => void send("clear")} disabled={busy}>
+              {saving === "clear" && <LoaderCircle className="spin" aria-hidden="true" />}
+              Back to Auto
+            </button>
+          ) : plannedZones.length > 0 && (
+            <button className="button secondary" onClick={() => void send("skip")} disabled={busy}>
+              {saving === "skip" && <LoaderCircle className="spin" aria-hidden="true" />}
+              Skip this day
+            </button>
+          )}
+          {dirty && <button className="button secondary" onClick={onClose} disabled={busy}>Cancel</button>}
+          <button className="button primary" onClick={() => (dirty ? void send("save") : onClose())} disabled={busy}>
+            {saving === "save" && <LoaderCircle className="spin" aria-hidden="true" />}
+            {saving === "save" ? "Saving…" : dirty ? "Save" : "Done"}
+          </button>
+        </div>
+        {editing && <p className="retic-plan-note">Changes count for this morning only. Auto plans the rest.</p>}
+      </section>
+    </div>
+  );
+}
+
+function capitaliseText(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 const DROP = "M12 3.5c3 3.6 5.5 6.6 5.5 9.9A5.5 5.5 0 0 1 6.5 13.4C6.5 10.1 9 7.1 12 3.5Z";

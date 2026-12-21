@@ -200,14 +200,75 @@ export function retic(): ReticStatus {
       { at: "2026-12-01T06:00:00+08:00", result: "watered", reason: null, minutes: 40, rainBefore: 0, rainAfter: 0 },
     ],
     dryness: ZONES.map(([entityId], index) => ({ entityId, shortMm: index === 4 ? 6 : 0, minutes: index === 4 ? 9 : 0, triggerMm: 7 })),
+    // Auto's next mornings, as the server works them out from Home Assistant's numbers.
+    plan: [
+      {
+        date: "2026-12-02",
+        at: "2026-12-02T06:00:00+08:00",
+        zones: [
+          { entityId: "valve.retic_back_grass_right", minutes: 15 },
+          { entityId: "valve.retic_back_grass_left", minutes: 9 },
+          { entityId: "valve.retic_back_flower_beds", minutes: 10 },
+          { entityId: "valve.retic_front_garden_beds", minutes: 8 },
+          { entityId: "valve.retic_front_grass", minutes: 12 },
+        ],
+        totalMinutes: 54,
+        reason: null,
+        override: null,
+      },
+      { date: "2026-12-03", at: "2026-12-03T06:00:00+08:00", zones: [], totalMinutes: 0, reason: "a morning off after Wednesday's watering", override: null },
+      { date: "2026-12-04", at: "2026-12-04T06:00:00+08:00", zones: [], totalMinutes: 0, reason: "three mornings already this week", override: null },
+    ],
+    weather: [
+      ["2026-11-25", 27.1, 0, 6.2, 1],
+      ["2026-11-26", 29.4, 0, 6.9, 0],
+      ["2026-11-27", 24.0, 3.2, 4.1, 61],
+      ["2026-11-28", 22.6, 0.4, 4.4, 3],
+      ["2026-11-29", 26.8, 0, 6.0, 2],
+      ["2026-11-30", 30.2, 0, 7.1, 0],
+      ["2026-12-01", 31.5, 0, 7.6, 1],
+      ["2026-12-02", 33.0, 0, 7.9, 0],
+      ["2026-12-03", 28.4, 0.2, 6.3, 2],
+      ["2026-12-04", 23.1, 6.5, 3.8, 63],
+    ].map(([date, maxC, rainMm, et0Mm, code]) => ({ date: date as string, maxC: maxC as number, rainMm: rainMm as number, et0Mm: et0Mm as number, code: code as number })),
   };
 }
+
+/** The week before the chart's current page (Tue 18 to Tue 24 Nov), from the Pi's run archive. */
+export function reticOlderWeek(): { configured: boolean; runs: ReticZoneRun[]; earliest: string; weekEnd: string } {
+  const run = (date: string, start: string, end: string, entityId: string, minutes: number, rate: number): ReticZoneRun => ({
+    entityId,
+    startAt: `${date}T${start}:00+08:00`,
+    endAt: `${date}T${end}:00+08:00`,
+    minutes,
+    mm: Math.round(minutes * rate * 10) / 10,
+    kind: "scheduled",
+    open: false,
+  });
+  return {
+    configured: true,
+    earliest: RETIC_EARLIEST,
+    weekEnd: "2026-11-24",
+    runs: [
+      run("2026-11-20", "06:00", "06:12", "valve.retic_back_grass_right", 12, 0.6),
+      run("2026-11-20", "06:12", "06:21", "valve.retic_back_grass_left", 9, 1.0),
+      run("2026-11-22", "06:00", "06:10", "valve.retic_front_grass", 10, 0.7),
+      run("2026-11-24", "06:00", "06:15", "valve.retic_back_grass_right", 15, 0.6),
+      run("2026-11-24", "06:15", "06:25", "valve.retic_back_grass_left", 10, 1.0),
+      run("2026-11-24", "06:25", "06:35", "valve.retic_back_flower_beds", 10, 0.6),
+      run("2026-11-24", "06:35", "06:46", "valve.retic_front_grass", 11, 0.7),
+    ],
+  };
+}
+
+/** The first day the Pi's run archive has. */
+export const RETIC_EARLIEST = "2026-11-18";
 
 /** Open-Meteo's hourly rain for Busselton, 10 November to 5 December 2026. */
 export const RETIC_RAIN = JSON.parse(readFileSync(new URL("fixtures/retic-rain.json", import.meta.url), "utf8")) as { configured: boolean; time: string[]; precipitation: (number | null)[] };
 
 /** Seven days of per-zone watering runs up to Tuesday 1 December 2026. */
-export function reticRuns(): { configured: boolean; runs: ReticZoneRun[] } {
+export function reticRuns(): { configured: boolean; runs: ReticZoneRun[]; earliest: string } {
   const run = (date: string, start: string, end: string, entityId: string, minutes: number, rate: number, kind: "scheduled" | "manual" = "scheduled"): ReticZoneRun => ({
     entityId,
     startAt: `${date}T${start}:00+08:00`,
@@ -219,6 +280,7 @@ export function reticRuns(): { configured: boolean; runs: ReticZoneRun[] } {
   });
   return {
     configured: true,
+    earliest: RETIC_EARLIEST,
     runs: [
       run("2026-11-26", "06:00", "06:08", "valve.retic_back_grass_right", 8, 0.6),
       run("2026-11-26", "06:08", "06:13", "valve.retic_back_grass_left", 5, 1.0),

@@ -83,7 +83,31 @@ export type ReticPlanDay = {
   totalMinutes: number;
   /** Why nothing waters, like "a morning off after Monday's watering". Null when it waters. */
   reason: string | null;
+  /** Set from Cannvas for this one morning: skipped, or custom minutes in `zones`. */
+  override?: "skip" | "custom" | null;
+  /** What Auto itself would water that morning, before any change from Cannvas. */
+  autoZones?: ReticQueueItem[];
 };
+
+/** A change to one coming morning, sent to /api/retic/plan. */
+export type ReticPlanEdit =
+  | { date: string; zones: ReticQueueItem[] }
+  | { date: string; skip: true }
+  | { date: string; clear: true };
+
+export type WeatherKind = "sun" | "partly" | "cloud" | "fog" | "drizzle" | "rain" | "storm";
+
+/** Groups a WMO weather code (Open-Meteo) into the few icons the chart shows. */
+export function weatherKind(code: number | null | undefined): WeatherKind | null {
+  if (code == null || !Number.isFinite(code)) return null;
+  if (code <= 1) return "sun";
+  if (code === 2) return "partly";
+  if (code === 3) return "cloud";
+  if (code === 45 || code === 48) return "fog";
+  if (code >= 51 && code <= 57) return "drizzle";
+  if (code >= 95) return "storm";
+  return "rain";
+}
 
 /** One day's weather, observed or forecast. */
 export type ReticWeatherDay = {
@@ -402,6 +426,11 @@ export type ReticChartDay = {
   totalMinutes: number;
   /** Average mm applied across all zones, or null when zone rates are unknown. */
   avgMm: number | null;
+  /** What the schedule plans for a coming morning (or today's, while it's still ahead). */
+  planned: ReticPlanDay | null;
+  /** Planned minutes per zone, for the paler dashed bars. */
+  plannedSegments: ReticZoneSegment[];
+  weather: ReticWeatherDay | null;
 };
 
 const ZONE_COLORS: Record<string, string> = {
@@ -492,6 +521,7 @@ export function buildReticChartDays({
   now = Date.now(),
   pastDays = 6,
   aheadDays = 3,
+  endDate,
 }: {
   retic: ReticStatus;
   rainDays: { date: string; mm: number }[];
@@ -500,9 +530,12 @@ export function buildReticChartDays({
   now?: number;
   pastDays?: number;
   aheadDays?: number;
+  /** For an older week: the last date shown, with nothing ahead of it. */
+  endDate?: string;
 }): ReticChartDay[] {
   const today = perthDate(now);
-  const noon = Date.parse(`${today}T12:00:00+08:00`);
+  const ahead = endDate ? 0 : aheadDays;
+  const noon = Date.parse(`${endDate ?? today}T12:00:00+08:00`);
   const tomorrow = perthDate(noon + DAY_MS);
   const marks = runMarks(retic, willSkip);
   const rainByDate = new Map(rainDays.map(({ date, mm }) => [date, mm]));
@@ -524,8 +557,10 @@ export function buildReticChartDays({
 
   const zoneOrder = (retic.zones ?? []).map(({ entityId }) => entityId);
   const zoneCount = Math.max(zoneOrder.length, 1);
+  const planByDate = new Map((retic.plan ?? []).map((day) => [day.date, day]));
+  const weatherByDate = new Map((retic.weather ?? []).map((day) => [day.date, day]));
 
-  return Array.from({ length: pastDays + 1 + aheadDays }, (_, index) => {
+  return Array.from({ length: pastDays + 1 + ahead }, (_, index) => {
     const time = noon + (index - pastDays) * DAY_MS;
     const date = perthDate(time);
     const isToday = date === today;
@@ -559,6 +594,14 @@ export function buildReticChartDays({
       return minutes > 0 ? [{ entityId, minutes: roundTenths(minutes) }] : [];
     });
 
+    const planned = planByDate.get(date) ?? null;
+    const plannedSegments: ReticZoneSegment[] = planned
+      ? orderedIds.concat(planned.zones.map(({ entityId }) => entityId).filter((id) => !orderedIds.includes(id))).flatMap((entityId) => {
+        const minutes = planned.zones.find((zone) => zone.entityId === entityId)?.minutes ?? 0;
+        return minutes > 0 ? [{ entityId, minutes }] : [];
+      })
+      : [];
+
     return {
       date,
       shortLabel: isToday ? "Today" : shortDow,
@@ -572,6 +615,70 @@ export function buildReticChartDays({
       segments,
       totalMinutes: roundTenths(totalMinutes),
       avgMm: hasMm ? roundTenths(totalZoneMm / zoneCount) : null,
+      planned,
+      plannedSegments,
+      weather: weatherByDate.get(date) ?? null,
     };
   });
+}
+
+/** The minutes each scheduled zone starts with in the plan sheet, in the schedule's order. */
+export function planDraft(retic: ReticStatus, planned: ReticPlanDay | null, fill: boolean): ReticQueueItem[] {
+  // The schedule's zones in its order, then any others, so a morning can water a zone the schedule leaves out.
+  const scheduled = (retic.schedule?.zones ?? []).map(({ entityId, minutes }) => ({ entityId, most: minutes ?? 15 }));
+  const others = (retic.zones ?? []).filter(({ entityId }) => !scheduled.some((zone) => zone.entityId === entityId)).map(({ entityId }) => ({ entityId, most: 15 }));
+  const order = [...scheduled, ...others];
+  const chosen = planned?.override === "skip" ? [] : planned?.zones ?? [];
+  const auto = planned?.autoZones ?? (planned?.override ? [] : planned?.zones ?? []);
+  return order.map(({ entityId, most }) => {
+    const set = chosen.find((zone) => zone.entityId === entityId)?.minutes;
+    const autoMinutes = auto.find((zone) => zone.entityId === entityId)?.minutes;
+    // An empty morning being turned on starts from Auto's own minutes, or each zone's schedule maximum.
+    const minutes = set ?? (fill ? (auto.length ? autoMinutes ?? 0 : most) : 0);
+    return { entityId, minutes: Math.max(0, Math.min(15, Math.round(minutes))) };
+  });
+}
+
+/** True when a plan sheet's minutes differ from what the morning already plans. */
+export function planDraftChanged(draft: ReticQueueItem[], planned: ReticPlanDay | null): boolean {
+  const current = planned?.override === "skip" ? [] : planned?.zones ?? [];
+  return draft.some(({ entityId, minutes }) => (current.find((zone) => zone.entityId === entityId)?.minutes ?? 0) !== minutes);
+}
+
+/** One line on why a coming morning waters or not: its weather and the driest zone now. */
+export function planWhy(retic: ReticStatus, date: string): string {
+  const weather = (retic.weather ?? []).find((day) => day.date === date);
+  const parts: string[] = [];
+  if (weather?.maxC != null) parts.push(`${Math.round(weather.maxC)}°`);
+  if (weather) parts.push(weather.rainMm != null && weather.rainMm >= 0.1 ? `${weather.rainMm.toFixed(1)} mm rain due` : "no rain due");
+  if (weather?.et0Mm != null) parts.push(`about ${Math.round(weather.et0Mm)} mm drying`);
+  const names = new Map((retic.zones ?? []).map(({ entityId, name }) => [entityId, name]));
+  const driest = [...(retic.dryness ?? [])].sort((a, b) => b.shortMm - a.shortMm)[0];
+  const sentence = parts.length ? `${capitaliseFirst(parts.join(", "))}.` : "";
+  if (!driest || driest.shortMm <= 0) return `${sentence}${sentence ? " " : ""}Every zone is watered up right now.`.trim();
+  const trigger = driest.triggerMm != null ? ` (Auto waters at ${formatTrigger(driest.triggerMm)})` : "";
+  return `${sentence}${sentence ? " " : ""}${names.get(driest.entityId) ?? "One zone"} is ${formatTrigger(driest.shortMm)} dry now${trigger}.`;
+}
+
+function formatTrigger(mm: number): string {
+  return `${Number.isInteger(mm) ? mm : mm.toFixed(1)} mm`;
+}
+
+function capitaliseFirst(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** "Fri 4 – Thu 10 Dec", "Sat 28 Nov – Fri 4 Dec": a week's range for the chart title. */
+export function weekRangeLabel(firstDate: string, lastDate: string): string {
+  const fmt = (date: string, withMonth: boolean) => new Intl.DateTimeFormat("en-AU", {
+    timeZone: ZONE, weekday: "short", day: "numeric", ...(withMonth ? { month: "short" } : {}),
+  }).format(Date.parse(`${date}T12:00:00+08:00`)).replace(",", "");
+  const sameMonth = firstDate.slice(0, 7) === lastDate.slice(0, 7);
+  return `${fmt(firstDate, !sameMonth)} – ${fmt(lastDate, true)}`;
+}
+
+/** The last date shown on an older week page: page 1 is the week before the current page's first day. */
+export function weekPageEnd(today: string, page: number, pastDays = 6): string {
+  const noon = Date.parse(`${today}T12:00:00+08:00`);
+  return perthDate(noon - (pastDays + 1 + (page - 1) * 7) * DAY_MS);
 }

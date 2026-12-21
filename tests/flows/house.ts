@@ -11,7 +11,7 @@ import type { HomeAssistantEntity, NetworkStatus } from "../../src/lib/homeAssis
 import type { LightsStatus } from "../../src/lib/lights";
 import type { ReticScheduleDraft, ReticStatus } from "../../src/lib/retic";
 import type { SolarStatus } from "../../src/lib/solar";
-import { aircon, airconPower, car, carHistory, NOW, homeEntities, LIVING_ROOM_LIGHTS, lightStrings, lights, network, RETIC_RAIN, retic, reticRuns, solar, SUN } from "./fixtures";
+import { aircon, airconPower, car, carHistory, NOW, homeEntities, LIVING_ROOM_LIGHTS, lightStrings, lights, network, RETIC_RAIN, retic, reticOlderWeek, reticRuns, solar, SUN } from "./fixtures";
 
 type Body = Record<string, unknown>;
 type Reply = { status: number; json?: unknown; text?: string; contentType?: string };
@@ -215,7 +215,21 @@ export class FakeHouse {
       case "GET /api/retic/rain":
         return ok(RETIC_RAIN);
       case "GET /api/retic/runs":
-        return ok(reticRuns());
+        return ok(url.searchParams.get("weekEnd") ? reticOlderWeek() : reticRuns());
+      case "POST /api/retic/plan": {
+        // Like the server: a skip, custom minutes, or back to what Auto plans.
+        const plan = (this.retic.plan ?? []).map((day) => {
+          if (day.date !== body.date) return day;
+          const autoZones = day.autoZones ?? (day.override ? [] : day.zones);
+          const autoTotal = autoZones.reduce((sum, zone) => sum + zone.minutes, 0);
+          if (body.clear) return { ...day, override: null, zones: autoZones, totalMinutes: autoTotal, autoZones: undefined };
+          if (body.skip) return { ...day, override: "skip" as const, zones: [], totalMinutes: 0, autoZones };
+          const zones = body.zones as { entityId: string; minutes: number }[];
+          return { ...day, override: "custom" as const, zones, totalMinutes: zones.reduce((sum, zone) => sum + zone.minutes, 0), autoZones };
+        });
+        this.retic = { ...this.retic, plan };
+        return ok(this.retic);
+      }
       case "POST /api/retic/schedule": {
         const draft = body as ReticScheduleDraft;
         const schedule = this.retic.schedule;

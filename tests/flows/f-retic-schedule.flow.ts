@@ -125,5 +125,67 @@ flow("F", "Changing the retic schedule, with stray touches", async ({ page, step
   await prevSheet.getByRole("button", { name: "Done" }).click();
   await expect(prevSheet).toBeHidden();
 
+  // The coming mornings: what Auto plans, the weather that explains it, and changing one.
+  await page.getByRole("button", { name: /^Tomorrow · Wed 2 Dec/ }).click();
+  const plan = page.getByRole("dialog", { name: "Wed 2 Dec · 6 am" });
+  await step("F-11-plan", "Tomorrow's plan", "Tapping a planned day shows what Auto will water, why, and each zone's minutes to change.", async () => {
+    await expect(plan).toContainText("Planned by Auto · ~54 min");
+    await expect(plan).toContainText("33°, no rain due, about 8 mm drying.");
+    await expect(plan).toContainText("Front grass is 6 mm dry now (Auto waters at 7 mm).");
+    await expect(plan.locator(".retic-plan-zone")).toHaveCount(5);
+    await expect(plan.getByRole("button", { name: "More for Back grass right" })).toBeDisabled();
+    await expect(plan.getByRole("button", { name: "Skip this day" })).toBeEnabled();
+    await expect(plan.getByRole("button", { name: "Done" })).toBeEnabled();
+  });
+
+  await plan.getByRole("button", { name: "Less for Front grass" }).click();
+  await plan.getByRole("button", { name: "Less for Front grass" }).click();
+  await plan.getByRole("button", { name: "More for Front garden beds" }).click();
+  await strayTouch();
+  await step("F-12-plan-edited", "Changing tomorrow, with a stray touch", "Two minutes off the front grass and one more on the front beds. A touch outside keeps the change.", async () => {
+    await expect(plan).toBeVisible();
+    await expect(plan).toContainText("Your change · 53 min");
+    await expect(plan.getByLabel("Front grass: 10 minutes")).toBeVisible();
+    await expect(plan.getByRole("button", { name: "Save" })).toBeEnabled();
+  });
+
+  await plan.getByRole("button", { name: "Save" }).click();
+  await step("F-13-plan-saved", "Tomorrow changed", "Saved for that one morning. The bar now says changed.", async () => {
+    await expect(plan).toBeHidden();
+    expect(house.sent("/api/retic/plan")).toEqual([{
+      date: "2026-12-02",
+      // In the schedule's order (front grass first since F-06), then the zones it leaves out.
+      zones: [
+        { entityId: "valve.retic_front_grass", minutes: 10 },
+        { entityId: "valve.retic_back_grass_right", minutes: 15 },
+        { entityId: "valve.retic_back_grass_left", minutes: 9 },
+        { entityId: "valve.retic_back_flower_beds", minutes: 10 },
+        { entityId: "valve.retic_front_garden_beds", minutes: 9 },
+      ],
+    }]);
+    await expect(page.locator(".retic-chart .plan-tag")).toHaveText("changed");
+  });
+
+  await page.getByRole("button", { name: /^Thu 3 Dec/ }).click();
+  const empty = page.getByRole("dialog", { name: "Thu 3 Dec · 6 am" });
+  await step("F-14-plan-empty", "A morning off", "Thursday has nothing planned and says why, with a way to water anyway.", async () => {
+    await expect(empty).toContainText("Nothing planned");
+    await expect(empty).toContainText("A morning off after Wednesday's watering");
+    await expect(empty.getByRole("button", { name: "Water this morning" })).toBeEnabled();
+  });
+  await empty.getByRole("button", { name: "Done" }).click();
+  await expect(empty).toBeHidden();
+
+  await page.getByRole("button", { name: "Earlier week" }).click();
+  await step("F-15-older-week", "The week before", "The arrows (or a swipe) go back a week at a time, as far as the Pi has saved.", async () => {
+    await expect(page.locator(".retic-chart-head h3")).toHaveText("Wed 18 – Tue 24 Nov");
+    await expect(page.getByRole("button", { name: /^Tue 24 Nov, 46 min watered/ })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Earlier week" })).toBeDisabled();
+    await expect(page.getByRole("button", { name: "Back to today" })).toBeVisible();
+  });
+
+  await page.getByRole("button", { name: "Back to today" }).click();
+  await expect(page.locator(".retic-chart-head h3")).toHaveText("This week");
+
   await app.expectNoSurprises();
 });
