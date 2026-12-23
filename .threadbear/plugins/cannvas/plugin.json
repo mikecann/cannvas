@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "cannvas",
+  "version": "1.0.0",
+  "description": "What the wall is really running, and what people have asked for",
+  "extensions": {
+    "app.mikecann.threadbear": {
+      "api": 1,
+      "title": "Cannvas",
+      "ui": "app.mikecann.threadbear/ui.json",
+      "page": "app.mikecann.threadbear/page.json"
+    }
+  }
+}
