@@ -1,0 +1,102 @@
+{
+  "reach": {
+    "run": {
+      "requests": [
+        "npx",
+        "convex",
+        "data",
+        "items",
+        "--component",
+        "feedback",
+        "--prod",
+        "--format",
+        "jsonLines",
+        "--limit",
+        "200"
+      ],
+      "pi": [
+        "node",
+        ".threadbear/bin/pi-state.mjs"
+      ]
+    }
+  },
+  "contributions": [
+    {
+      "id": "website",
+      "kind": "button",
+      "title": "Website",
+      "icon": "safari",
+      "url": "https://cannvas.mikecann.app/",
+      "replaces": [
+        "cannvas.website"
+      ]
+    },
+    {
+      "id": "inventory",
+      "kind": "button",
+      "title": "Inventory",
+      "icon": "shippingbox",
+      "url": "https://inventory.mikecann.app/",
+      "replaces": [
+        "cannvas.inventory"
+      ]
+    },
+    {
+      "id": "sentry",
+      "kind": "button",
+      "title": "Sentry",
+      "icon": "exclamationmark.triangle",
+      "url": "https://mikec.sentry.io/issues/?project=4512336957014016",
+      "replaces": [
+        "cannvas.sentry"
+      ]
+    },
+    {
+      "id": "build-next",
+      "kind": "button",
+      "title": "Build the next request",
+      "icon": "hammer",
+      "note": "Shows when someone has asked for something in Chef",
+      "prompt": "Look at the open Chef requests on Cannvas' prod (`npx convex data items --component feedback --prod --format jsonLines`), then build the oldest one that's been approved, and deploy it to the Pi. Ask me if none has.",
+      "read": {
+        "script": "app.mikecann.threadbear/chef.js",
+        "cacheMs": 900000
+      },
+      "needs": [
+        "button.read"
+      ],
+      "replaces": [
+        "cannvas.build-the-next-request"
+      ]
+    },
+    {
+      "id": "pi",
+      "kind": "panel",
+      "title": "On the Pi",
+      "icon": "cpu",
+      "note": "What the wall runs against main, and work that isn't on main",
+      "read": {
+        "script": "app.mikecann.threadbear/pi.js",
+        "cacheMs": 300000,
+        "live": true
+      },
+      "replaces": [
+        "cannvas.on-the-pi"
+      ]
+    },
+    {
+      "id": "chef",
+      "kind": "panel",
+      "title": "Chef requests",
+      "icon": "text.bubble",
+      "read": {
+        "script": "app.mikecann.threadbear/chef.js",
+        "cacheMs": 900000,
+        "live": true
+      },
+      "replaces": [
+        "cannvas.chef-requests"
+      ]
+    }
+  ]
+}

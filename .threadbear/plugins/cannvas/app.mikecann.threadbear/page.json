@@ -1,0 +1,48 @@
+{
+  "icon": "rectangle.on.rectangle",
+  "color": "blue",
+  "about": "The Pi deploys from main, so a feature that's only on a branch vanishes from the wall on the next deploy. This says what the wall is really running and which branches hold work that main doesn't have, and lights up when a deploy would take something away.",
+  "use": [
+    {
+      "icon": "cpu",
+      "text": "Open On the Pi on the right of a thread before you deploy"
+    },
+    {
+      "icon": "hammer",
+      "text": "Click Build the next request when someone has asked for something"
+    }
+  ],
+  "sample": {
+    "pi": {
+      "items": [
+        {
+          "title": "The Pi is 2 commits behind main",
+          "detail": "Running 4f1c2ab",
+          "icon": "arrow.down.circle",
+          "tone": "attention"
+        },
+        {
+          "title": "photo-frame",
+          "detail": "Not on main · 3 days ago · Fade between photos",
+          "icon": "arrow.triangle.branch"
+        }
+      ]
+    },
+    "chef": {
+      "badge": 1,
+      "items": [
+        {
+          "title": "#12 Bigger text on the home page",
+          "detail": "requested",
+          "icon": "text.bubble",
+          "tone": "attention"
+        },
+        {
+          "title": "#11 A dark theme",
+          "detail": "It follows your phone now.",
+          "icon": "checkmark.circle"
+        }
+      ]
+    }
+  }
+}
