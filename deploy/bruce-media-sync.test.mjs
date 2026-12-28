@@ -5,6 +5,7 @@ import { basename, join } from "node:path";
 import test from "node:test";
 import {
   conversionFailureBackoffMs,
+  handAddedFolder,
   isBrowserCompatibleCodec,
   isEligibleVideo,
   isGeneratedPartialName,
@@ -92,6 +93,22 @@ test("removes cached videos whose source is gone and keeps everything else", asy
 
     assert.equal(await removeOrphans(root, new Set([kept])), 2);
     assert.deepEqual((await readdir(join(root, "2024"))).sort(), [".kept.MOV.m4v.partial-1.m4v", "kept.MOV.m4v", "notes.txt"]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("leaves the hand-added folder alone, but only at the top of the cache", async () => {
+  const root = await mkdtemp(join(tmpdir(), "cannvas-hand-added-"));
+  try {
+    await mkdir(join(root, handAddedFolder));
+    await mkdir(join(root, "2024", handAddedFolder), { recursive: true });
+    await writeFile(join(root, handAddedFolder, "dive.mp4"), "x");
+    await writeFile(join(root, "2024", handAddedFolder, "orphan.mp4"), "x");
+
+    assert.equal(await removeOrphans(root, new Set(), handAddedFolder), 1);
+    assert.deepEqual(await readdir(join(root, handAddedFolder)), ["dive.mp4"]);
+    assert.deepEqual(await readdir(join(root, "2024", handAddedFolder)), []);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
