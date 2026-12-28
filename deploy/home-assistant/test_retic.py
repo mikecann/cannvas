@@ -82,44 +82,50 @@ class Garden:
 
 
 class ReticTest(unittest.TestCase):
-    def test_auto_counts_distinct_scheduled_mornings(self):
-        garden = Garden()
-        garden.now = garden.now.replace(day=17, hour=7)
-        garden.log.extend([
-            dict(at="2026-12-14T06:00:00+08:00", result="watered"),
-            dict(at="2026-12-15T06:00:00+08:00", result="skipped", wet=True),
-            dict(at="2026-12-16T06:00:00+08:00", result="watered"),
-            dict(at="2026-12-16T07:00:00+08:00", result="watered"),
-            dict(at="2026-12-17T06:00:00+08:00", result="stopped", minutes=19),
-        ])
-        garden.update_balance()
-        self.assertTrue(garden.predict_next().startswith("2026-12-21"))
-        garden.log.pop(0)
-        self.assertTrue(garden.predict_next().startswith("2026-12-19"))
-        garden.log[-1]["minutes"] = None  # restart
-        self.assertTrue(garden.predict_next().startswith("2026-12-19"))
-        garden.log[-1]["result"] = "skipped"
-        self.assertTrue(garden.predict_next().startswith("2026-12-18"))
+    def test_auto_waters_only_on_its_days(self):
+        for today, hour, expected in ((13, 5, 13), (13, 7, 16), (14, 5, 16), (16, 7, 18), (17, 7, 18), (18, 7, 20), (19, 5, 20)):
+            garden = Garden()
+            garden.update_balance()
+            garden.dry.attributes["short"] = {zone: 9 for zone in garden.dry.attributes["short"]}
+            garden.now = garden.now.replace(day=today, hour=hour)
+            garden.dry.state = (garden.now - timedelta(days=1)).date().isoformat()
+            self.assertTrue(garden.predict_next().startswith(f"2026-12-{expected}"), (today, hour))
+        self.assertEqual(garden.render_sensor(NEXT, None, None).attributes["auto_weekdays"], [2, 4, 6])
 
-    def test_hot_morning_still_respects_spacing_and_late_weather(self):
+    def test_earlier_runs_never_block_a_watering_day(self):
+        # Sunday 27 December was missed: Monday, Wednesday and Friday had
+        # used up the old limit of three mornings in seven days.
+        garden = Garden()
+        garden.update_balance()
+        garden.dry.attributes["short"] = {zone: 9 for zone in garden.dry.attributes["short"]}
+        garden.now = garden.now.replace(day=27, hour=5)
+        garden.dry.state = "2026-12-26"
+        garden.log.extend(dict(at=f"2026-12-{day}T06:00:00+08:00", result="watered") for day in (21, 23, 25, 26))
+        self.assertTrue(garden.predict_next().startswith("2026-12-27"))
+        # Once it has started, a restart doesn't run it again.
+        for result in ("watering", "stopped"):
+            garden.log[-1] = dict(at="2026-12-27T06:00:00+08:00", result=result)
+            self.assertTrue(garden.predict_next().startswith("2026-12-30"))
+
+    def test_hot_morning_still_respects_days_and_late_weather(self):
         garden = Garden()
         garden.now = garden.now.replace(hour=5)
-        garden.daily["temperature_2m_max"] = [36, 37, 38]
+        garden.daily["temperature_2m_max"] = [40, 37, 38]
         garden.daily["et0_fao_evapotranspiration"] = [3, 5, 5]
         garden.update_balance()
-        self.assertTrue(garden.predict_next().startswith("2026-12-15"))
-        garden.log.append(dict(at="2026-12-14T06:00:00+08:00", result="watering"))
+        self.assertTrue(garden.predict_next().startswith("2026-12-16"))
         garden.dry.state = "2026-12-13"
         self.assertTrue(garden.predict_next().startswith("2026-12-16"))
 
     def test_old_timer_cannot_bypass_auto_limit(self):
         garden = Garden()
-        garden.log.append(dict(at="2026-12-14T06:00:00+08:00", result="watered"))
         actions = PACKAGE["automation"][0]["actions"]
         rule = next(a["variables"]["auto_from"] for a in actions if "auto_from" in a.get("variables", {}))
         self.assertEqual(rule, NEXT["variables"]["auto_from"])
         allowed = next(a["value_template"] for a in actions if "auto_from" in a.get("value_template", ""))
-        earliest = garden.render_value(rule, {})
+        days = next(a["variables"]["auto_weekdays"] for a in actions if "auto_weekdays" in a.get("variables", {}))
+        self.assertEqual(days, NEXT["variables"]["auto_weekdays"])
+        earliest = garden.render_value(rule, dict(auto_weekdays=days))
         garden.env.globals["is_state"] = lambda key, state: False
         for mode in ("smart", "days", "fixed"):
             self.assertEqual(garden.render_value(allowed, dict(auto_from=earliest, mode=mode, override=None, changed=False)), mode != "smart")
@@ -144,7 +150,7 @@ class ReticTest(unittest.TestCase):
         self.assertTrue(garden.predict_next().startswith("2026-12-16"))
         run = dict(at="2026-12-15T06:00:00+08:00", result="watered")
         self.assertEqual(reload_history(run["at"], {"log": [run]}), [run])
-        self.assertTrue(garden.predict_next().startswith("2026-12-17"))
+        self.assertTrue(garden.predict_next().startswith("2026-12-16"))
         for invalid in ("broken", {}, None, [{"result": "watered"}], [{"at": "bad", "result": "watered"}]):
             reload_history(run["at"], {"log": invalid})
             self.assertIsNone(garden.predict_next())
@@ -263,7 +269,7 @@ class ReticTest(unittest.TestCase):
         self.assertTrue(garden.predict_next().startswith("2026-12-16"))
         for zone in DRY["variables"]["base_setup"]:
             garden.update_balance(900, zone)
-        self.assertTrue(garden.predict_next().startswith("2026-12-17"))
+        self.assertTrue(garden.predict_next().startswith("2026-12-18"))
 
 
 OVERRIDES = PACKAGE["template"][5]
@@ -310,13 +316,10 @@ class OverrideTest(unittest.TestCase):
         garden.update_balance()
         self.assertTrue(garden.predict_next().startswith("2026-12-16"))
         self.change(garden, date="2026-12-16", action="skip")
+        self.assertTrue(garden.predict_next().startswith("2026-12-18"))
+        # A changed morning runs even when it isn't one of Auto's days.
+        self.change(garden, date="2026-12-17", action="set", zones=[dict(entity=FRONT, minutes=5)])
         self.assertTrue(garden.predict_next().startswith("2026-12-17"))
-        # A changed morning runs even inside Auto's morning off.
-        garden.log.append(dict(at="2026-12-15T06:00:00+08:00", result="watered"))
-        garden.overrides.attributes["days"] = {}
-        self.assertTrue(garden.predict_next().startswith("2026-12-17"))
-        self.change(garden, date="2026-12-16", action="set", zones=[dict(entity=FRONT, minutes=5)])
-        self.assertTrue(garden.predict_next().startswith("2026-12-16"))
 
     def test_days_mode_skip_waits_the_usual_days(self):
         garden = Garden()

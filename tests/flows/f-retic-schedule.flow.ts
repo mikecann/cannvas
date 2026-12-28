@@ -170,7 +170,7 @@ flow("F", "Changing the retic schedule, with stray touches", async ({ page, step
   const empty = page.getByRole("dialog", { name: "Thu 3 Dec · 6 am" });
   await step("F-14-plan-empty", "A morning off", "Thursday has nothing planned and says why, with a way to water anyway.", async () => {
     await expect(empty).toContainText("Nothing planned");
-    await expect(empty).toContainText("A morning off after Wednesday's watering");
+    await expect(empty).toContainText("Auto waters Sunday, Wednesday and Friday");
     await expect(empty.getByRole("button", { name: "Water this morning" })).toBeEnabled();
   });
   await empty.getByRole("button", { name: "Done" }).click();

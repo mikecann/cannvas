@@ -319,7 +319,7 @@ template:
           - sensor.retic_dryness
           - sensor.retic_overrides
     # The schedule, from 1 September to 31 May, in one of three modes:
-    #   smart: "Auto" on the wall. Each morning it waters if a zone is dry
+    #   smart: "Auto" on the wall. On its days it waters if a zone is dry
     #     enough to need it (see sensor.retic_dryness), with as much as it's
     #     short. This sensor predicts which morning that will be.
     #   days: "Set days". Every few days, each zone gets what it's short.
@@ -359,36 +359,41 @@ template:
       mode: >-
         {% set text = parts[3] if parts | length > 3 else '' %}
         {{ {'smart': 'smart', 'days': 'days', 'auto': 'days', 'fixed': 'fixed'}.get(text, 'smart') }}
-      # Auto leaves a morning off between starts, with at most three
-      # watering dates in any seven local days. The third latest start
-      # must drop out of that window before the next one can count.
-      # Use scheduled starts, including interrupted runs and restarts.
-      # Hand watering changes dryness but never appears in this log.
+      # The mornings Auto may water, Monday being 0: Wednesday and Sunday are
+      # the house's roster days, and Friday splits the longer gap. Cannvas
+      # reads them from sensor.retic_next_run.
+      auto_weekdays: &retic_auto_weekdays [2, 4, 6]
+      # The next date Auto may water: the first of those days with no
+      # scheduled start yet. None until the log can be read, so Auto waits.
+      # Interrupted runs count as started. Skipped mornings and hand
+      # watering don't.
       auto_from: &retic_auto_from >-
         {% set log = state_attr('sensor.retic_history', 'log') %}
         {% if states('sensor.retic_history') in ['unknown', 'unavailable']
               or log is not sequence or log is string or log is mapping %}
           {{ none }}
         {% else %}
-          {% set ns = namespace(days=[], valid=true) %}
+          {% set ns = namespace(days=[], valid=true, next=none) %}
           {% for entry in log %}
             {% set at = as_datetime(entry.at | default(''), none) %}
             {% if at is none or entry.result | default('') not in ['watering', 'watered', 'stopped', 'skipped'] %}
               {% set ns.valid = false %}
               {% break %}
             {% elif entry.result != 'skipped' %}
-              {% set day = as_local(at).date() %}
-              {% if day not in ns.days %}{% set ns.days = ns.days + [day] %}{% endif %}
+              {% set ns.days = ns.days + [as_local(at).date()] %}
             {% endif %}
           {% endfor %}
-          {% set days = ns.days | sort(reverse=true) %}
-          {% set spaced = days[0] + timedelta(days=2) if days else now().date() %}
-          {% set weekly = days[2] + timedelta(days=7) if days | length >= 3 else now().date() %}
-          {{ ([spaced, weekly] | max).isoformat() if ns.valid else none }}
+          {% for offset in range(0, 15) %}
+            {% set day = now().date() + timedelta(days=offset) %}
+            {% if ns.next is none and day.weekday() in auto_weekdays and day not in ns.days %}
+              {% set ns.next = day.isoformat() %}
+            {% endif %}
+          {% endfor %}
+          {{ ns.next if ns.valid else none }}
         {% endif %}
       # Mornings changed on Cannvas (see sensor.retic_overrides). A skipped
       # morning never runs. A changed morning always runs, even when Auto
-      # wouldn't water or its morning off and three-in-seven limits say no:
+      # wouldn't water or it isn't one of its days:
       # someone chose it on the wall, so their choice wins.
       overrides: >-
         {% set days = state_attr('sensor.retic_overrides', 'days') %}
@@ -458,7 +463,7 @@ template:
               {% if ns.next is none and at + timedelta(minutes=5) > now() and changed is not none and changed is not string %}
                 {% set ns.next = at %}
               {% endif %}
-              {% if ns.next is none and date >= auto_from and at + timedelta(minutes=5) > now() and at.month not in off_months and changed != 'skip' %}
+              {% if ns.next is none and date >= auto_from and at.weekday() in auto_weekdays and at + timedelta(minutes=5) > now() and at.month not in off_months and changed != 'skip' %}
                 {% set high = daily.temperature_2m_max[i] if i >= 0 and daily.temperature_2m_max is defined else none %}
                 {% set hot = high is number and high >= 36 %}
                 {% for zone, mm in ns.mm.items() if mm > 2 * setup[zone].rate and
@@ -500,6 +505,7 @@ template:
           zones: "{{ zones }}"
           every: "{{ every }}"
           mode: "{{ mode }}"
+          auto_weekdays: "{{ auto_weekdays }}"
           skip_past_mm: "{{ skip_past_mm }}"
           skip_forecast_mm: "{{ skip_forecast_mm }}"
 
@@ -950,6 +956,7 @@ automation:
           mode: "{{ state_attr('sensor.retic_next_run', 'mode') or 'smart' }}"
           # Recheck history after the weather refresh, even if the timer
           # fired from an old prediction. Other modes keep their intervals.
+          auto_weekdays: *retic_auto_weekdays
           auto_from: *retic_auto_from
           # Rain since midnight, which sensor.retic_dryness only counts after
           # the day ends. Each hourly value is the rain in the hour before.

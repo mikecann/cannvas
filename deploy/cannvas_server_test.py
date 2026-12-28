@@ -1088,7 +1088,7 @@ class CannvasServerTest(unittest.TestCase):
         # Today's 6 am has gone, so the plan starts tomorrow.
         self.assertEqual([day["date"] for day in plan], ["2026-12-22", "2026-12-23", "2026-12-24"])
         self.assertEqual(plan[0]["zones"], [])
-        self.assertEqual(plan[0]["reason"], "a morning off after Monday's watering")
+        self.assertEqual(plan[0]["reason"], "Auto waters Sunday, Wednesday and Friday")
         # The first planned morning is Home Assistant's next run.
         self.assertEqual(plan[1]["at"], "2026-12-23T06:00:00+08:00")
         self.assertEqual(plan[1]["zones"], [
@@ -1100,24 +1100,27 @@ class CannvasServerTest(unittest.TestCase):
         ])
         self.assertEqual(plan[1]["totalMinutes"], 59)
         self.assertIsNone(plan[1]["reason"])
-        # The simulated Wednesday run counts towards the next morning off.
-        self.assertEqual(plan[2]["reason"], "a morning off after Wednesday's watering")
+        self.assertEqual(plan[2]["reason"], "Auto waters Sunday, Wednesday and Friday")
 
-    def test_retic_plan_waits_out_three_mornings_in_seven(self) -> None:
-        # 18 Dec: runs on the 14th, 16th and 17th, so Monday 21st is next.
+    def test_retic_plan_waters_a_watering_day_whatever_ran_before(self) -> None:
+        # Three runs since Monday used to block Friday and Sunday.
         by_id = self.plan_states(
-            short={"valve.retic_back_grass_right": 4.0, "valve.retic_back_grass_left": 2.0, "valve.retic_back_flower_beds": 1.0, "valve.retic_front_garden_beds": 2.0, "valve.retic_front_grass": 2.0},
+            short={"valve.retic_back_grass_right": 9.0, "valve.retic_back_grass_left": 9.0},
             ran=["2026-12-14", "2026-12-16", "2026-12-17"],
-            next_run="2026-12-20T22:00:00+00:00",
+            next_run="2026-12-17T22:00:00+00:00",
         )
         plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-18T05:00:00+08:00"))
-        self.assertEqual([day["date"] for day in plan], ["2026-12-18", "2026-12-19", "2026-12-20", "2026-12-21"])
-        # The weekly limit outlasts the morning off, so it's the reason given.
-        self.assertEqual([day["reason"] for day in plan[:3]], ["three mornings already this week"] * 3)
-        first = next(day for day in plan if day["zones"])
-        self.assertEqual(first["at"], self.module.parse_time(by_id["sensor.retic_next_run"]["state"]).astimezone(self.module.SOLAR_ZONE).isoformat())
-        # Three dry days with nothing back: back grass right needs more than 15 minutes.
-        self.assertEqual(first["zones"][0], {"entityId": "valve.retic_back_grass_right", "minutes": 15})
+        self.assertEqual([day["date"] for day in plan if day["zones"]], ["2026-12-18", "2026-12-20"])
+        self.assertEqual({day["reason"] for day in plan if not day["zones"]}, {"Auto waters Sunday, Wednesday and Friday"})
+
+    def test_retic_plan_follows_home_assistants_days(self) -> None:
+        by_id = self.plan_states(short={"valve.retic_back_grass_right": 9.0}, ran=[], next_run="2026-12-21T22:00:00+00:00")
+        by_id["sensor.retic_next_run"]["attributes"]["auto_weekdays"] = [1]
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
+        self.assertEqual([bool(day["zones"]) for day in plan], [True, False, False])
+        self.assertEqual(plan[1]["reason"], "Auto waters Tuesday")
+        for unreadable in (None, [], "2, 4", [7], [True]):
+            self.assertEqual(self.module.get_retic_auto_weekdays({"auto_weekdays": unreadable}), [2, 4, 6])
 
     def test_retic_plan_leaves_a_wet_morning_to_the_rain(self) -> None:
         rain = list(self.RETIC_RAIN)
@@ -1131,21 +1134,20 @@ class CannvasServerTest(unittest.TestCase):
         plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
         self.assertEqual(plan[1]["zones"], [])
         self.assertEqual(plan[1]["reason"], "rain due")
-        # The rain soaks in, so Thursday has nothing dry enough either.
-        self.assertEqual(plan[2]["reason"], "nothing's dry enough to need it")
+        self.assertEqual(plan[2]["reason"], "Auto waters Sunday, Wednesday and Friday")
 
     def test_retic_plan_runs_a_hot_morning_early(self) -> None:
         high = list(self.RETIC_MAX)
-        high[self.RETIC_DAYS.index("2026-12-22")] = 38.0
+        high[self.RETIC_DAYS.index("2026-12-23")] = 38.0
         by_id = self.plan_states(
-            short={"valve.retic_back_grass_right": 3.0, "valve.retic_back_grass_left": 0.0, "valve.retic_back_flower_beds": 0.0, "valve.retic_front_garden_beds": 0.0, "valve.retic_front_grass": 0.0},
+            short={"valve.retic_back_grass_right": 0.0, "valve.retic_back_grass_left": 0.0, "valve.retic_back_flower_beds": 0.0, "valve.retic_front_garden_beds": 0.0, "valve.retic_front_grass": 0.0},
             ran=["2026-12-12"],
-            next_run="2026-12-21T22:00:00+00:00",
+            next_run="2026-12-22T22:00:00+00:00",
             high=high,
         )
         plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
-        self.assertEqual(plan[0]["date"], "2026-12-22")
-        self.assertTrue(plan[0]["zones"])
+        self.assertEqual(plan[1]["date"], "2026-12-23")
+        self.assertTrue(plan[1]["zones"])
 
     def test_retic_plan_is_empty_while_switched_off(self) -> None:
         by_id = self.plan_states(short={"valve.retic_back_grass_right": 30.0}, ran=[], next_run="2026-12-21T22:00:00+00:00", enabled="off")
@@ -1182,23 +1184,24 @@ class CannvasServerTest(unittest.TestCase):
         self.assertEqual(plan[1]["reason"], "skipped on Cannvas")
         # Auto's own plan for that morning stays visible.
         self.assertEqual(plan[1]["autoZones"][0], {"entityId": "valve.retic_back_grass_right", "minutes": 15})
-        # Nothing watered Wednesday, so Thursday is free and dry enough.
+        # A skipped morning doesn't move to the next day.
         self.assertIsNone(plan[2]["override"])
-        self.assertEqual(plan[2]["zones"][0]["entityId"], "valve.retic_back_grass_right")
+        self.assertEqual(plan[2]["zones"], [])
         self.assertEqual(plan[0]["autoZones"], [])
 
     def test_retic_plan_waters_a_changed_morning_and_counts_it(self) -> None:
         plan = self.plan_21_dec({"2026-12-22": [{"entity": "valve.retic_front_grass", "minutes": 20}, {"entity": "light.kitchen", "minutes": 5}, {"entity": "valve.retic_back_grass_right", "minutes": 0}]})
-        # Tuesday is Auto's morning off, but the wall's choice wins.
+        # Tuesday isn't one of Auto's days, but the wall's choice wins.
         self.assertEqual(plan[0]["override"], "custom")
         self.assertEqual(plan[0]["autoZones"], [])
         self.assertEqual(plan[0]["zones"], [{"entityId": "valve.retic_front_grass", "minutes": 15}])
         self.assertEqual(plan[0]["totalMinutes"], 15)
         self.assertIsNone(plan[0]["reason"])
-        # It counts as a morning watered, so Wednesday becomes the morning off.
-        self.assertEqual(plan[1]["zones"], [])
-        self.assertEqual(plan[1]["reason"], "a morning off after Tuesday's watering")
-        self.assertTrue(plan[2]["zones"])
+        # Wednesday still waters, with less for the zone Tuesday did.
+        usual = {zone["entityId"]: zone["minutes"] for zone in self.plan_21_dec()[1]["zones"]}
+        after = {zone["entityId"]: zone["minutes"] for zone in plan[1]["zones"]}
+        self.assertLess(after.get("valve.retic_front_grass", 0), usual["valve.retic_front_grass"])
+        self.assertEqual(after["valve.retic_back_grass_left"], usual["valve.retic_back_grass_left"])
 
     def test_retic_plan_takes_in_a_change_home_assistant_has_not_yet(self) -> None:
         skipped = self.plan_21_dec({}, pending=("2026-12-23", "skip"))

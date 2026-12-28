@@ -85,7 +85,7 @@ export type ReticPlanDay = {
   /** Changed on the wall: skipped, or its own zones and minutes. Null when left to the schedule. */
   override: "skip" | "custom" | null;
   totalMinutes: number;
-  /** Why nothing waters, like "a morning off after Monday's watering". Null when it waters. */
+  /** Why nothing waters, like "Auto waters Sunday, Wednesday and Friday". Null when it waters. */
   reason: string | null;
 };
 
@@ -342,7 +342,7 @@ export function reticOutlook(
   const at = schedule?.nextRun ? Date.parse(schedule.nextRun) : Number.NaN;
   if (!Number.isFinite(at)) {
     if (schedule?.mode === "smart" && ![6, 7, 8].includes(Number(perthDate(now).slice(5, 7)))) {
-      return { headline: "No watering needed this week", detail: "Auto checks again every morning", tone: "off" };
+      return { headline: "No watering needed this week", detail: "Auto checks again each watering day", tone: "off" };
     }
     return { headline: "No watering scheduled", detail: "The schedule is off June to August", tone: "off" };
   }
