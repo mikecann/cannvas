@@ -1,8 +1,0 @@
-{
-  "suggests": [
-    {
-      "path": "./.threadbear/plugins/cannvas",
-      "why": "What the wall is really running, and Chef requests"
-    }
-  ]
-}
