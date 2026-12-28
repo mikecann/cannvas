@@ -9,6 +9,10 @@ const cacheRoot = resolve(process.env.CANNVAS_MEDIA_ROOT ?? "/Volumes/CannMedia/
 const maxConversions = Number(process.env.CANNVAS_MEDIA_MAX_CONVERSIONS ?? Number.POSITIVE_INFINITY);
 const scanConcurrency = positiveInteger(process.env.CANNVAS_MEDIA_SCAN_CONCURRENCY, 8);
 const videoExtensions = new Set([".m4v", ".mov", ".mp4", ".webm"]);
+// Videos put here by hand (Mike's YouTube channel, finished edits) have no
+// original in PhotoArchive. The sync leaves the whole folder alone. Files must
+// already be ones Chromium plays, and portrait to suit the display.
+export const handAddedFolder = "YouTube";
 const failureBackoffs = [60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000];
 
 // A typo in the env var must not quietly turn the scan into a no-op.
@@ -128,9 +132,10 @@ async function removeGeneratedArtifacts({ direct, converted }) {
     .map((name) => removeIfPresent(join(directory, name))));
 }
 
-async function removeStalePartials(directory) {
+async function removeStalePartials(directory, skip) {
   let removed = 0;
   for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (entry.name === skip) continue;
     const path = join(directory, entry.name);
     if (entry.isDirectory()) removed += await removeStalePartials(path);
     else if (entry.isFile() && isGeneratedPartialName(entry.name)) {
@@ -143,10 +148,11 @@ async function removeStalePartials(directory) {
 
 // Drop cache entries whose source was deleted or renamed in PhotoArchive, so
 // the display stops playing them and converted files don't pile up forever.
-export async function removeOrphans(directory, keep) {
+// `skip` names one folder directly inside `directory` to leave untouched.
+export async function removeOrphans(directory, keep, skip) {
   let removed = 0;
   for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (entry.name.startsWith(".")) continue;
+    if (entry.name.startsWith(".") || entry.name === skip) continue;
     const path = join(directory, entry.name);
     if (entry.isDirectory()) removed += await removeOrphans(path, keep);
     else if ((entry.isFile() || entry.isSymbolicLink()) && videoExtensions.has(extname(entry.name).toLowerCase()) && !keep.has(path)) {
@@ -223,7 +229,7 @@ async function convertVideo(source, direct, converted) {
 
 export async function syncVideos() {
   await mkdir(cacheRoot, { recursive: true });
-  const stalePartials = await removeStalePartials(cacheRoot);
+  const stalePartials = await removeStalePartials(cacheRoot, handAddedFolder);
   if (stalePartials > 0) console.log(`Cannvas media cleanup: removed ${stalePartials} stale partial files`);
   const sources = [];
   for await (const source of walkVideos(sourceRoot)) sources.push(source);
@@ -299,7 +305,7 @@ export async function syncVideos() {
   ));
 
   // An unmounted or empty archive would otherwise look like "everything was deleted".
-  const orphans = sources.length > 0 ? await removeOrphans(cacheRoot, keep) : 0;
+  const orphans = sources.length > 0 ? await removeOrphans(cacheRoot, keep, handAddedFolder) : 0;
 
   console.log(`Cannvas media scan complete: ${direct} direct, ${cached} cached, ${pending.length} conversions pending, ${excludedScreen} screen recordings excluded, ${excludedShort} short excluded, ${excludedLandscape} landscape excluded, ${excludedUnknown} unknown excluded, ${inspectFailed} could not be inspected, ${orphans} orphans removed, ${inspected} inspected`);
 
