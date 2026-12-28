@@ -223,8 +223,8 @@ export function retic(): ReticStatus {
         reason: null,
         override: null,
       },
-      { date: "2026-12-03", at: "2026-12-03T06:00:00+08:00", zones: [], autoZones: [], totalMinutes: 0, reason: "a morning off after Wednesday's watering", override: null },
-      { date: "2026-12-04", at: "2026-12-04T06:00:00+08:00", zones: [], autoZones: [], totalMinutes: 0, reason: "three mornings already this week", override: null },
+      { date: "2026-12-03", at: "2026-12-03T06:00:00+08:00", zones: [], autoZones: [], totalMinutes: 0, reason: "Auto waters Sunday, Wednesday and Friday", override: null },
+      { date: "2026-12-04", at: "2026-12-04T06:00:00+08:00", zones: [], autoZones: [], totalMinutes: 0, reason: "nothing's dry enough to need it", override: null },
     ],
     weather: [
       ["2026-11-25", 27.1, 0, 6.2, 1],

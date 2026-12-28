@@ -1146,8 +1146,8 @@ function ScheduleInfo({ retic, rain, refresh, startEditing, onClose }: {
               </p>
             ) : (
               <p>
-                September to May, it works out how dry each zone is from rain and evaporation (heat, wind and sun), and waters the
-                ones that need it that morning. It leaves zones the coming rain will see to, and skips when the rain sensor is wet.
+                September to May, on Sunday, Wednesday and Friday mornings, it works out how dry each zone is from rain and
+                evaporation (heat, wind and sun), and waters the ones that need it. It leaves zones the coming rain will see to, and skips when the rain sensor is wet.
               </p>
             )}
             {schedule?.mode !== "fixed" && (retic.dryness ?? []).length > 0 && (

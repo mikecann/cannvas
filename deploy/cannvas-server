@@ -1051,14 +1051,23 @@ def retic_scheduled_days(state: dict[str, Any]) -> list[Any] | None:
     return days
 
 
-def retic_auto_from(days: list[Any], today: Any) -> tuple[Any, str | None]:
-    """Auto's earliest next morning: a morning off between starts, and three in any seven days."""
-    latest = sorted(days, reverse=True)
-    spaced = latest[0] + timedelta(days=2) if latest else today
-    weekly = latest[2] + timedelta(days=7) if len(latest) >= 3 else today
-    if spaced >= weekly:
-        return spaced, (f"a morning off after {latest[0].strftime('%A')}'s watering" if latest else None)
-    return weekly, "three mornings already this week"
+# Python's weekday numbers, for when Home Assistant doesn't say which mornings
+# Auto may water (sensor.retic_next_run's auto_weekdays).
+RETIC_AUTO_WEEKDAYS = [2, 4, 6]
+RETIC_WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+def get_retic_auto_weekdays(schedule: dict[str, Any]) -> list[int]:
+    days = schedule.get("auto_weekdays")
+    if isinstance(days, list) and days and all(type(day) is int and 0 <= day <= 6 for day in days):
+        return sorted(set(days))
+    return RETIC_AUTO_WEEKDAYS
+
+
+def format_retic_auto_days(weekdays: list[int]) -> str:
+    """"Auto waters Sunday, Wednesday and Friday", starting the week on Sunday."""
+    names = [RETIC_WEEKDAY_NAMES[day] for day in sorted(weekdays, key=lambda day: (day + 1) % 7)]
+    return "Auto waters " + (f"{', '.join(names[:-1])} and {names[-1]}" if len(names) > 1 else names[0])
 
 
 def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pending: tuple[str, Any] | None = None) -> list[dict[str, Any]]:
@@ -1078,6 +1087,7 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
     except ValueError:
         start_hour, start_minute = 6, 0
     mode = schedule.get("mode") if schedule.get("mode") in RETIC_MODES else "smart"
+    auto_weekdays = get_retic_auto_weekdays(schedule)
     every_number = number(schedule.get("every"))
     every = int(every_number) if every_number is not None and every_number in RETIC_EVERY_DAYS else 2
     zones = [
@@ -1163,9 +1173,10 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
         elif run_days is None:
             reason = "waiting for the watering history"
         else:
-            earliest, blocked = retic_auto_from(run_days, today)
-            if day < earliest:
-                reason = blocked or "not yet"
+            if day.weekday() not in auto_weekdays:
+                reason = format_retic_auto_days(auto_weekdays)
+            elif day in run_days:
+                reason = "already watered"
             else:
                 # sensor.retic_next_run's test for a morning worth checking.
                 due = any(

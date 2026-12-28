@@ -292,10 +292,11 @@ secret Home Assistant won't load its configuration.
 - **Schedule.** The cog next to the master switch (or **Change schedule** in
   the info panel) picks one of three modes, and shows only that mode's
   settings:
-  - **Auto** waters on up to three mornings in any seven days, with at
-    least one morning off between runs. A scheduled run that starts counts
-    even if stopped early. Rain skips and watering by hand don't use a day.
-    On an eligible morning, Auto waters if a zone will reach its trigger by
+  - **Auto** waters on Sunday, Wednesday and Friday mornings. Sunday and
+    Wednesday are the house's roster days and Friday is an extra. The days
+    are `auto_weekdays` in `retic.yaml`. A morning changed on the wall waters
+    whatever day it is.
+    On one of those mornings, Auto waters if a zone will reach its trigger by
     nightfall (or is halfway there on a day of 36°C or more). It gives
     each zone what it's short less the rain
     expected in the next 24 hours. Zones the next
