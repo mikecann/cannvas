@@ -194,6 +194,11 @@ export function startLabel(start: string | null, addMinutes = 0): string | null 
   return `${hour % 12 || 12}:${String(total % 60).padStart(2, "0")} ${hour < 12 ? "am" : "pm"}`;
 }
 
+/** "morning" or "evening", for wording a watering by its start time ("20:00"). Morning when there isn't one. */
+export function getDayPart(start: string | null | undefined): "morning" | "evening" {
+  return Number((start ?? "").split(":")[0]) >= 12 ? "evening" : "morning";
+}
+
 /** "Every day", "Every 2 days". */
 export function everyLabel(days: number | null): string {
   return days === 1 ? "Every day" : `Every ${days ?? "few"} days`;
@@ -281,7 +286,7 @@ export function predictedSkip(
   if (schedule?.mode === "smart") return null;
   // With Set days, rain that's already fallen just means less watering.
   if (runRain && schedule?.mode !== "days" && runRain.before >= pastLimit) return `${formatMm(runRain.before)} of rain by then`;
-  if (runRain && runRain.after >= forecastLimit) return `${formatMm(runRain.after)} of rain forecast that morning`;
+  if (runRain && runRain.after >= forecastLimit) return `${formatMm(runRain.after)} of rain forecast that ${getDayPart(schedule?.start) === "evening" ? "night" : "morning"}`;
   return null;
 }
 

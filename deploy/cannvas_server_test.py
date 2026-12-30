@@ -1266,7 +1266,7 @@ class CannvasServerTest(unittest.TestCase):
         self.assertEqual(day["zones"], [{"entityId": "valve.retic_front_grass", "minutes": 6}])
         response, body = self.post_json("/api/retic/plan", {"date": "2020-01-01", "skip": True})
         self.assertEqual(response.status, 400)
-        self.assertIn("coming mornings", json.loads(body)["error"])
+        self.assertIn("coming days", json.loads(body)["error"])
         self.assertEqual(len(FakeUpstream.posts), 1)
 
     def test_retic_weather_days_cover_the_chart(self) -> None:
@@ -1395,7 +1395,19 @@ class CannvasServerTest(unittest.TestCase):
             ("/api/services/input_text/set_value", {"entity_id": "input_text.retic_schedule", "value": "05:30;valve.retic_front_grass:5,valve.retic_back_grass_left:15;3;fixed;normal"}),
         ])
         self.assertEqual(self.retic()["startTimes"][0], "04:00")
-        self.assertEqual(self.retic()["startTimes"][-1], "08:00")
+        self.assertEqual(self.retic()["startTimes"][-1], "21:00")
+
+    def test_retic_schedule_can_start_in_the_evening(self) -> None:
+        self.connect_home_assistant()
+        rest = {"zones": [{"entityId": "valve.retic_front_grass", "minutes": 15}], "everyDays": 2, "mode": "smart", "level": "normal"}
+        for start in ("18:00", "20:00", "21:00"):
+            response, _ = self.post_json("/api/retic/schedule", {"start": start, **rest})
+            self.assertEqual(response.status, 200, start)
+            self.assertEqual(FakeUpstream.posts[-1][1]["value"], f"{start};valve.retic_front_grass:15;2;smart;normal")
+        # Too warm, or too late to finish at a sensible hour.
+        for start in ("08:15", "17:45", "21:15"):
+            response, _ = self.post_json("/api/retic/schedule", {"start": start, **rest})
+            self.assertEqual(response.status, 400, start)
 
     def test_retic_schedule_rejects_bad_starts_zones_and_minutes(self) -> None:
         self.connect_home_assistant()
