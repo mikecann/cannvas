@@ -309,8 +309,8 @@ secret Home Assistant won't load its configuration.
     tapped, like the queue.
   Auto and Set days have zone on/off switches and a level (Greener, Normal,
   Saver) that moves the triggers 2 mm and the crop factors 15% either way.
-  Runs start between 4 and 8am or 6 and 9pm, and the page says morning or
-  evening to match.
+  Runs start between 4 and 8am or 6 and 9pm, in 15-minute steps, and the page
+  says morning or evening to match.
   It's all saved in `input_text.retic_schedule`, like
   `06:00;valve.retic_back_grass_right:15,...;2;smart;normal`, and anything
   unreadable falls back to 6am, all five zones, every 2 days, Auto and Normal.
