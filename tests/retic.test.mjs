@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildReticChartDays, planDraft, planDraftChanged, planWhy, weatherKind, weekPageEnd, weekRangeLabel, computeChartMaxMinutes, dialBlocksWatering, editQueue, formatBarMinutes, formatRunMinutes, formatRunTime, getZoneColor, minutesLeftLabel, predictedSkip, reticOutlook, runMarks, sameSchedule, scheduleDraft, scheduleLabel, splitRunByPerthDay, startLabel, tapEdit, totalMinutes, zoneMinutesLeft } from "../src/lib/retic.ts";
+import { buildReticChartDays, planDraft, planDraftChanged, planWhy, weatherKind, weekPageEnd, weekRangeLabel, computeChartMaxMinutes, dialBlocksWatering, editQueue, formatBarMinutes, formatRunMinutes, formatRunTime, getDayPart, getZoneColor, minutesLeftLabel, predictedSkip, reticOutlook, runMarks, sameSchedule, scheduleDraft, scheduleLabel, splitRunByPerthDay, startLabel, tapEdit, totalMinutes, zoneMinutesLeft } from "../src/lib/retic.ts";
 import { dailyRain, rainAroundRun } from "../src/lib/reticRain.ts";
 
 const now = Date.parse("2026-09-29T15:20:00+08:00");
@@ -82,6 +82,15 @@ test("predicts a skip from rain before or after the run, using the schedule's li
   assert.deepEqual(reticOutlook(ready(), { before: 7.2, after: 0 }, monday), { headline: "Wednesday's watering will skip", detail: "7.2 mm of rain by then", tone: "skip" });
   assert.equal(predictedSkip(ready(), { before: 0, after: 5 }), "5.0 mm of rain forecast that morning");
   assert.equal(predictedSkip(ready(), { before: 2.9, after: 4.9 }), null);
+  const evening = ready({ schedule: { ...ready().schedule, start: "20:00" } });
+  assert.equal(predictedSkip(evening, { before: 0, after: 5 }), "5.0 mm of rain forecast that night");
+});
+
+test("calls a run morning or evening by its start time", () => {
+  assert.equal(getDayPart("06:00"), "morning");
+  assert.equal(getDayPart("08:00"), "morning");
+  assert.equal(getDayPart("20:00"), "evening");
+  assert.equal(getDayPart(null), "morning");
 });
 
 test("a wet rain sensor only skips if it's still wet at the start time", () => {

@@ -292,23 +292,25 @@ secret Home Assistant won't load its configuration.
 - **Schedule.** The cog next to the master switch (or **Change schedule** in
   the info panel) picks one of three modes, and shows only that mode's
   settings:
-  - **Auto** waters on Sunday, Wednesday and Friday mornings. Sunday and
+  - **Auto** waters on Sundays, Wednesdays and Fridays. Sunday and
     Wednesday are the house's roster days and Friday is an extra. The days
-    are `auto_weekdays` in `retic.yaml`. A morning changed on the wall waters
+    are `auto_weekdays` in `retic.yaml`. A day changed on the wall waters
     whatever day it is.
-    On one of those mornings, Auto waters if a zone will reach its trigger by
+    On one of those days, Auto waters if a zone will reach its trigger by
     nightfall (or is halfway there on a day of 36°C or more). It gives
     each zone what it's short less the rain
     expected in the next 24 hours. Zones the next
     24 hours' rain (weighted by its chance) will see to are left, and once
-    one zone goes, any other at 70% of its trigger goes too. A morning when
+    one zone goes, any other at 70% of its trigger goes too. A day when
     nothing's needed after all isn't logged as a skip. `sensor.retic_next_run`
-    predicts the morning from the forecast, so the page can say when.
+    predicts the day from the forecast, so the page can say when.
   - **Set days** waters every few days, giving each zone what it's short.
   - **Manual** waters every few days for the minutes picked, in the order
     tapped, like the queue.
   Auto and Set days have zone on/off switches and a level (Greener, Normal,
   Saver) that moves the triggers 2 mm and the crop factors 15% either way.
+  Runs start between 4 and 8am or 6 and 9pm, in 15-minute steps, and the page
+  says morning or evening to match.
   It's all saved in `input_text.retic_schedule`, like
   `06:00;valve.retic_back_grass_right:15,...;2;smart;normal`, and anything
   unreadable falls back to 6am, all five zones, every 2 days, Auto and Normal.
@@ -360,7 +362,7 @@ when, or why it will skip. Under it, a graph shows daily rain for the last
 three weeks and the next three days, with each scheduled run marked.
 `/api/retic/rain` fetches that rain hourly from Open-Meteo for the same rounded
 home location (from Home Assistant's `/api/config`, cached for 15 minutes), so
-the page's "will skip" uses the same numbers the 6am check will.
+the page's "will skip" uses the same numbers the check at the start time will.
 
 The WX8 ignores a close that arrives within a second or two of a zone opening,
 then reports the zone open again. `script.retic_close_all` retries until every

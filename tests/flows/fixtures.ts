@@ -165,8 +165,9 @@ export function retic(): ReticStatus {
     zones: ZONES.map(([entityId, name], index) => ({ zone: index + 1, entityId, name, state: "closed", open: false })),
     run: null,
     runMinutes: [5, 10, 15],
-    startTimes: Array.from({ length: 17 }, (_, index) => {
-      const total = 4 * 60 + index * 15;
+    // 4 to 8 am, then 6 to 9 pm.
+    startTimes: Array.from({ length: 17 + 13 }, (_, index) => {
+      const total = index < 17 ? 4 * 60 + index * 15 : 18 * 60 + (index - 17) * 15;
       return `${String(Math.floor(total / 60)).padStart(2, "0")}:${String(total % 60).padStart(2, "0")}`;
     }),
     queue: [],

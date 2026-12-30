@@ -17,6 +17,7 @@ import {
   planDraftChanged,
   planWhy,
   predictedSkip,
+  getDayPart,
   type ReticPlanDay,
   type ReticPlanEdit,
   type ReticWeatherDay,
@@ -890,6 +891,7 @@ function PlanDialog({ retic, date, refresh, onClose }: {
   const dirty = editing && planDraftChanged(draft, planned);
   const busy = saving != null;
   const total = draft.reduce((sum, { minutes }) => sum + minutes, 0);
+  const dayPart = getDayPart(retic.schedule?.start);
   const title = planDayLabel(date, planned?.at ?? null, retic.schedule?.start ?? null);
   const status = override === "skip"
     ? "Skipped from Cannvas"
@@ -956,8 +958,8 @@ function PlanDialog({ retic, date, refresh, onClose }: {
         <p className="retic-plan-why">{planWhy(retic, date)}</p>
         {!editing ? (
           <>
-            <p className="retic-day-empty">{override === "skip" ? "This morning won't water. Auto plans the mornings after it as usual." : planned?.reason ? capitaliseText(planned.reason) : "Auto doesn't expect the garden to need water this morning."}</p>
-            <button className="button secondary retic-plan-water" onClick={() => { setDraft(planDraft(retic, planned, true)); setEditing(true); }} disabled={busy}>Water this morning</button>
+            <p className="retic-day-empty">{override === "skip" ? `This ${dayPart} won't water. Auto plans the ${dayPart}s after it as usual.` : planned?.reason ? capitaliseText(planned.reason) : `Auto doesn't expect the garden to need water this ${dayPart}.`}</p>
+            <button className="button secondary retic-plan-water" onClick={() => { setDraft(planDraft(retic, planned, true)); setEditing(true); }} disabled={busy}>Water this {dayPart}</button>
           </>
         ) : (
           <div className="retic-plan-zones">
@@ -968,7 +970,7 @@ function PlanDialog({ retic, date, refresh, onClose }: {
                 <div key={entityId} className={`retic-plan-zone${minutes ? "" : " left-out"}`}>
                   <div className="retic-edit-zone-text">
                     <h3>{name}</h3>
-                    <small>{autoMinutes ? `Auto ${autoMinutes}${autoMinutes >= 15 ? " (most)" : ""}` : "Auto: not this morning"}</small>
+                    <small>{autoMinutes ? `Auto ${autoMinutes}${autoMinutes >= 15 ? " (most)" : ""}` : `Auto: not this ${dayPart}`}</small>
                   </div>
                   <div className="car-stepper">
                     <button aria-label={`Less for ${name}`} disabled={busy || minutes <= 0} onClick={() => setMinutes(entityId, -1)}><Minus /></button>
@@ -999,7 +1001,7 @@ function PlanDialog({ retic, date, refresh, onClose }: {
             {saving === "save" ? "Saving…" : dirty ? "Save" : "Done"}
           </button>
         </div>
-        {editing && <p className="retic-plan-note">Changes count for this morning only. Auto plans the rest.</p>}
+        {editing && <p className="retic-plan-note">Changes count for this {dayPart} only. Auto plans the rest.</p>}
       </section>
     </div>
   );
@@ -1146,7 +1148,7 @@ function ScheduleInfo({ retic, rain, refresh, startEditing, onClose }: {
               </p>
             ) : (
               <p>
-                September to May, on Sunday, Wednesday and Friday mornings, it works out how dry each zone is from rain and
+                September to May, on Sunday, Wednesday and Friday {getDayPart(schedule?.start)}s, it works out how dry each zone is from rain and
                 evaporation (heat, wind and sun), and waters the ones that need it. It leaves zones the coming rain will see to, and skips when the rain sensor is wet.
               </p>
             )}

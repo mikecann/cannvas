@@ -755,9 +755,14 @@ RETIC_LEVELS = ("greener", "normal", "saver")
 # How many mm of water each zone is short, from rain and evaporation, kept by
 # the Home Assistant package for automatic amounts.
 RETIC_DRYNESS = "sensor.retic_dryness"
-# Early-morning starts every 15 minutes, so even all five zones at 15 minutes
-# finish before 9:30 am.
-RETIC_START_TIMES = tuple(f"{minutes // 60:02d}:{minutes % 60:02d}" for minutes in range(4 * 60, 8 * 60 + 1, 15))
+# Starts every 15 minutes, 4 to 8 am or 6 to 9 pm, so even all five zones at 15
+# minutes finish before 9:30 am or 10:30 pm. Busselton Water allows sprinklers
+# before 9 am or after 6 pm.
+RETIC_START_TIMES = tuple(
+    f"{minutes // 60:02d}:{minutes % 60:02d}"
+    for first, last in ((4, 8), (18, 21))
+    for minutes in range(first * 60, last * 60 + 1, 15)
+)
 RETIC_SCRIPT = "script.retic_run_zone"
 RETIC_SCHEDULE_SCRIPT = "script.retic_run_schedule"
 # Zones queued by hand. Every edit goes through the queue script so edits and
@@ -1644,11 +1649,11 @@ def retic_plan_change(body: Any, plan: list[dict[str, Any]]) -> tuple[str, dict[
     the retic_override event data, and the new value ("skip", zones, or None
     for back to the schedule)."""
     if not isinstance(body, dict):
-        raise ValueError("Send a date and what to do that morning")
+        raise ValueError("Send a date and what to do that day")
     date = body.get("date")
     dates = [day["date"] for day in plan]
     if not isinstance(date, str) or date not in dates:
-        raise ValueError("You can only change the coming mornings on the chart" if dates else "There are no coming mornings to change")
+        raise ValueError("You can only change the coming days on the chart" if dates else "There are no coming days to change")
     if body.get("clear") is True:
         return date, {"date": date, "action": "clear"}, None
     if body.get("skip") is True:
@@ -1677,7 +1682,7 @@ def retic_schedule_setting(body: dict[str, Any]) -> str:
     """The input_text value for a schedule sent from the Retic page, checked."""
     start = body.get("start")
     if start not in RETIC_START_TIMES:
-        raise ValueError("Choose a start time between 4 and 8 am")
+        raise ValueError("Choose a start time between 4 and 8 am, or 6 and 9 pm")
     zones = body.get("zones")
     if not isinstance(zones, list) or not zones:
         raise ValueError("Choose at least one zone")

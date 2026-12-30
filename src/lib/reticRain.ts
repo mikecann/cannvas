@@ -2,7 +2,7 @@
  * Rain for the retic page: daily totals for the history graph, and the rain
  * around the next scheduled run so the page can say whether it will skip.
  * The Pi fetches it from Open-Meteo for the same place Home Assistant's rain
- * sensors use, so this predicts the 6 am decision; it firms up as the run nears.
+ * sensors use, so this predicts the decision at the start time; it firms up as the run nears.
  */
 
 const ZONE = "Australia/Perth";
