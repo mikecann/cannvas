@@ -942,7 +942,8 @@ RETIC_WEATHER = "sensor.retic_weather"
 RETIC_PLAN_DAYS = 3
 RETIC_OFF_MONTHS = {6, 7, 8}
 RETIC_MOST_MM = 40.0
-RETIC_MAX_MINUTES = 15
+# The most a zone gets in one scheduled run, in passes of up to 15 minutes.
+RETIC_MAX_MINUTES = 45
 RETIC_HOT_C = 36.0
 # Mornings changed on the wall: "skip", or the zones to water then. Kept by
 # the Home Assistant package, which waters them; set with a retic_override event.
@@ -1096,7 +1097,7 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
     every_number = number(schedule.get("every"))
     every = int(every_number) if every_number is not None and every_number in RETIC_EVERY_DAYS else 2
     zones = [
-        (zone["entity"], int(number(zone.get("minutes")) or RETIC_MAX_MINUTES))
+        (zone["entity"], int(number(zone.get("minutes")) or RETIC_RUN_MINUTES[-1]))
         for zone in schedule.get("zones") or []
         if isinstance(zone, dict) and zone.get("entity") in RETIC_ZONE_IDS
     ]
@@ -1153,6 +1154,9 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
             rain = max(rain - rain_today, 0.0)
         hot = row.get("max") is not None and row["max"] >= RETIC_HOT_C
         upcoming = at + timedelta(minutes=5) > current
+        # How much of the day's evaporation is gone by the start, 6 am to 6 pm.
+        elapsed = min(max((start_hour + start_minute / 60 - 6) / 12, 0.0), 1.0)
+        mm_at_start = {entity_id: max(mm[entity_id] + et * settings["crop"] * elapsed, 0.0) for entity_id, settings in zone_setup.items()}
         chosen: list[dict[str, Any]] = []
         reason: str | None = None
 
@@ -1170,7 +1174,7 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
                     if mode == "fixed":
                         chosen.append({"entityId": entity_id, "minutes": most})
                     elif entity_id in zone_setup:
-                        minutes = min(math.ceil(round(max(mm[entity_id], 0.0) / zone_setup[entity_id]["rate"], 2)), RETIC_MAX_MINUTES, most)
+                        minutes = min(math.ceil(round(mm_at_start[entity_id] / zone_setup[entity_id]["rate"], 2)), RETIC_MAX_MINUTES)
                         if minutes >= 3:
                             chosen.append({"entityId": entity_id, "minutes": minutes})
                 if not chosen:
@@ -1185,20 +1189,20 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
             else:
                 # sensor.retic_next_run's test for a morning worth checking.
                 due = any(
-                    mm[entity_id] > 2 * settings["rate"]
-                    and (mm[entity_id] + et * settings["crop"] >= settings["trigger"] or (hot and mm[entity_id] >= settings["trigger"] / 2))
+                    mm_at_start[entity_id] > 2 * settings["rate"]
+                    and (mm[entity_id] + et * settings["crop"] >= settings["trigger"] or (hot and mm_at_start[entity_id] >= settings["trigger"] / 2))
                     for entity_id, settings in zone_setup.items()
                 )
                 go = False
                 covered_need = False
-                for entity_id, most in zones:
+                for entity_id, _ in zones:
                     settings = zone_setup.get(entity_id)
                     if settings is None:
                         continue
-                    zone_mm = max(mm[entity_id], 0.0)
+                    zone_mm = mm_at_start[entity_id]
                     covered = zone_mm > 0 and rain >= 0.8 * zone_mm
-                    minutes = min(math.ceil(round(max(zone_mm - rain, 0.0) / settings["rate"], 2)), RETIC_MAX_MINUTES, most)
-                    needs = zone_mm + et * settings["crop"] >= settings["trigger"] or (hot and zone_mm >= settings["trigger"] / 2)
+                    minutes = min(math.ceil(round(max(zone_mm - rain, 0.0) / settings["rate"], 2)), RETIC_MAX_MINUTES)
+                    needs = zone_mm + et * settings["crop"] * (1 - elapsed) >= settings["trigger"] or (hot and zone_mm >= settings["trigger"] / 2)
                     covered_need = covered_need or (needs and covered)
                     go = go or (needs and not covered and minutes >= 3)
                     if (needs or zone_mm >= 0.7 * settings["trigger"]) and not covered and minutes >= 3:
@@ -1223,7 +1227,7 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
             for item in chosen:
                 settings = zone_setup.get(item["entityId"])
                 if settings is not None:
-                    mm[item["entityId"]] = max(mm[item["entityId"]] - item["minutes"] * settings["rate"], 0.0)
+                    mm[item["entityId"]] = max(mm[item["entityId"]] - item["minutes"] * settings["rate"], -et * settings["crop"] * elapsed)
         for entity_id, settings in zone_setup.items():
             mm[entity_id] = min(max(mm[entity_id] + et * settings["crop"] - rain, 0.0), RETIC_MOST_MM)
         if upcoming:

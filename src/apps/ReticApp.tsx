@@ -28,6 +28,7 @@ import {
   type ReticChartDay,
   type ReticOutlook,
   reticOutlook,
+  MAX_PLAN_MINUTES,
   type ReticQueueEdit,
   type ReticQueueItem,
   type ReticStatus,
@@ -939,7 +940,7 @@ function PlanDialog({ retic, date, refresh, onClose }: {
   }
 
   function setMinutes(entityId: string, by: number) {
-    setDraft(draft.map((zone) => (zone.entityId === entityId ? { ...zone, minutes: Math.max(0, Math.min(15, zone.minutes + by)) } : zone)));
+    setDraft(draft.map((zone) => (zone.entityId === entityId ? { ...zone, minutes: Math.max(0, Math.min(MAX_PLAN_MINUTES, zone.minutes + by)) } : zone)));
   }
 
   return (
@@ -970,12 +971,12 @@ function PlanDialog({ retic, date, refresh, onClose }: {
                 <div key={entityId} className={`retic-plan-zone${minutes ? "" : " left-out"}`}>
                   <div className="retic-edit-zone-text">
                     <h3>{name}</h3>
-                    <small>{autoMinutes ? `Auto ${autoMinutes}${autoMinutes >= 15 ? " (most)" : ""}` : `Auto: not this ${dayPart}`}</small>
+                    <small>{autoMinutes ? `Auto ${autoMinutes}${autoMinutes >= MAX_PLAN_MINUTES ? " (most)" : ""}` : `Auto: not this ${dayPart}`}</small>
                   </div>
                   <div className="car-stepper">
                     <button aria-label={`Less for ${name}`} disabled={busy || minutes <= 0} onClick={() => setMinutes(entityId, -1)}><Minus /></button>
                     <strong aria-label={`${name}: ${minutes} minutes`}>{minutes ? `${minutes} min` : "Off"}</strong>
-                    <button aria-label={`More for ${name}`} disabled={busy || minutes >= 15} onClick={() => setMinutes(entityId, 1)}><Plus /></button>
+                    <button aria-label={`More for ${name}`} disabled={busy || minutes >= MAX_PLAN_MINUTES} onClick={() => setMinutes(entityId, 1)}><Plus /></button>
                   </div>
                 </div>
               );
@@ -1143,7 +1144,7 @@ function ScheduleInfo({ retic, rain, refresh, startEditing, onClose }: {
               </p>
             ) : schedule?.mode === "days" ? (
               <p>
-                September to May, each zone gets what rain and evaporation (heat, wind and sun) say it&apos;s short, up to 15 min.
+                September to May, each zone gets what rain and evaporation (heat, wind and sun) say it&apos;s short, up to {MAX_PLAN_MINUTES} min.
                 It skips when {schedule.skipForecastMm ?? 5} mm or more is forecast for the 12 hours after, or the rain sensor is wet.
               </p>
             ) : (
@@ -1286,7 +1287,7 @@ function ScheduleEditor({ retic, refresh, onDone }: { retic: ReticStatus; refres
               <div key={zone.entityId} className={`retic-edit-zone${on ? "" : " left-out"}`}>
                 <div className="retic-edit-zone-text">
                   <h3>{zone.name}</h3>
-                  {dry && <small>{dry.minutes < 3 ? "Fine right now" : `${dry.shortMm.toFixed(0)} mm dry, needs ${Math.min(dry.minutes, 15)} min`}</small>}
+                  {dry && <small>{dry.minutes < 3 ? "Fine right now" : `${dry.shortMm.toFixed(0)} mm dry, needs ${Math.min(dry.minutes, MAX_PLAN_MINUTES)} min`}</small>}
                 </div>
                 <button
                   className="retic-zone-switch"

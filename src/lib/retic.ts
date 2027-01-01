@@ -627,6 +627,9 @@ export function buildReticChartDays({
   });
 }
 
+/** The most a zone gets in one scheduled run. Home Assistant splits it into passes of up to 15 minutes. */
+export const MAX_PLAN_MINUTES = 45;
+
 /** The minutes each scheduled zone starts with in the plan sheet, in the schedule's order. */
 export function planDraft(retic: ReticStatus, planned: ReticPlanDay | null, fill: boolean): ReticQueueItem[] {
   // The schedule's zones in its order, then any others, so a morning can water a zone the schedule leaves out.
@@ -640,7 +643,7 @@ export function planDraft(retic: ReticStatus, planned: ReticPlanDay | null, fill
     const autoMinutes = auto.find((zone) => zone.entityId === entityId)?.minutes;
     // An empty morning being turned on starts from Auto's own minutes, or each zone's schedule maximum.
     const minutes = set ?? (fill ? (auto.length ? autoMinutes ?? 0 : most) : 0);
-    return { entityId, minutes: Math.max(0, Math.min(15, Math.round(minutes))) };
+    return { entityId, minutes: Math.max(0, Math.min(MAX_PLAN_MINUTES, Math.round(minutes))) };
   });
 }
 

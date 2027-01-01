@@ -14,6 +14,9 @@ PACKAGE = yaml.safe_load(Path(__file__).with_name("retic.yaml").read_text().repl
 DRY, NEXT = PACKAGE["template"][2:4]
 FRONT = "valve.retic_front_grass"
 BACK = "valve.retic_back_grass_left"
+# The sums below use fixed rates, so tuning the real ones doesn't change them.
+DRY["variables"]["base_setup"][FRONT]["rate"] = 0.7
+DRY["variables"]["base_setup"][BACK]["rate"] = 1.0
 
 
 def parse_datetime(value, default=None):
@@ -272,6 +275,42 @@ class ReticTest(unittest.TestCase):
         self.assertTrue(garden.predict_next().startswith("2026-12-18"))
 
 
+class LongRunTest(unittest.TestCase):
+    def decide(self, garden, **context):
+        variables = next(a["variables"] for a in PACKAGE["automation"][0]["actions"] if "decision" in a.get("variables", {}))
+        garden.env.globals["states"].sensor.retic_next_run.attributes["zones"] = [dict(entity=zone, minutes=15) for zone in (BACK, FRONT)]
+        values = dict(mode="smart", rain_today=0, rain_coming=0, today_weather=dict(et=8, max=30), **context)
+        return {zone["entity"]: zone["minutes"] for zone in garden.render_value(variables["decision"], values)["plan"]}
+
+    def test_evening_run_adds_what_the_day_took(self):
+        garden = Garden()
+        garden.now = garden.now.replace(hour=6, minute=0)
+        garden.dry.attributes.update(short={FRONT: 10, BACK: 10}, credit={}, setup={
+            FRONT: dict(crop=0.8, rate=0.5, trigger=5), BACK: dict(crop=0.8, rate=0.8, trigger=5)})
+        self.assertEqual(self.decide(garden), {BACK: 13, FRONT: 20})
+        garden.now = garden.now.replace(hour=20)
+        self.assertEqual(self.decide(garden), {BACK: 21, FRONT: 33})
+        # Water already given today counts against today's loss.
+        garden.dry.attributes["credit"] = {FRONT: 6.4}
+        self.assertEqual(self.decide(garden)[FRONT], 20)
+        garden.dry.attributes["short"] = {FRONT: 40, BACK: 0}
+        self.assertEqual(self.decide(garden)[FRONT], 45)
+
+    def test_long_zones_run_in_passes(self):
+        garden = Garden()
+        template = PACKAGE["script"]["retic_run_schedule"]["sequence"][0]["variables"]["passes"]
+        def passes(*plan):
+            result = garden.render_value(template, dict(plan=[dict(entity=zone, minutes=minutes) for zone, minutes in plan]))
+            return [(item["entity"], item["minutes"]) for item in result]
+        self.assertEqual(passes((BACK, 16), (FRONT, 40)), [(BACK, 8), (FRONT, 14), (BACK, 8), (FRONT, 13), (FRONT, 13)])
+        for minutes in range(1, 46):
+            runs = [length for _, length in passes((FRONT, minutes))]
+            self.assertEqual(sum(runs), minutes)
+            self.assertLessEqual(max(runs), 15)
+            self.assertGreaterEqual(min(runs), min(minutes, 8))
+        self.assertEqual(passes(), [])
+
+
 OVERRIDES = PACKAGE["template"][5]
 WATERING = PACKAGE["automation"][0]
 
@@ -296,9 +335,9 @@ class OverrideTest(unittest.TestCase):
     def test_overrides_set_skip_clear_and_expire(self):
         garden = Garden()
         days = self.change(garden, date="2026-12-16", action="set", zones=[
-            dict(entity=FRONT, minutes=20), dict(entity=BACK, minutes=0), dict(entity="light.kitchen", minutes=5),
+            dict(entity=FRONT, minutes=46), dict(entity=BACK, minutes=0), dict(entity="light.kitchen", minutes=5),
             dict(entity=FRONT, minutes=3), dict(entity=BACK, minutes="7")])
-        # Over 15 and 0 minutes, other entities and repeats are dropped.
+        # Over 45 and 0 minutes, other entities and repeats are dropped.
         self.assertEqual(days["2026-12-16"], [{"entity": FRONT, "minutes": 3}, {"entity": BACK, "minutes": 7}])
         self.assertEqual(self.change(garden, date="2026-12-17", action="skip")["2026-12-17"], "skip")
         # Nothing worth watering counts as a skip.
