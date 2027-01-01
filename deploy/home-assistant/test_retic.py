@@ -319,20 +319,35 @@ class LongRunTest(unittest.TestCase):
         garden.dry.attributes["short"] = {FRONT: 40, BACK: 0}
         self.assertEqual(self.decide(garden)[FRONT], 45)
 
-    def test_a_stuck_valve_stops_the_run(self):
-        # A failed condition only leaves its own block, so these must be stops.
-        zone_run = PACKAGE["script"]["retic_run_zone"]["sequence"]
-        closing = next(step for step in zone_run if "if" in step and {"action": "script.retic_close_all"} in step["then"])
-        self.assertIn("stop", closing["then"][1]["then"][0])
-        loop = next(step for step in PACKAGE["script"]["retic_run_schedule"]["sequence"] if "repeat" in step)["repeat"]["sequence"]
-        again = loop[1]
-        self.assertEqual(again["then"][0], {"action": "script.retic_close_all"})
-        self.assertIn("stop", again["then"][1]["then"][0])
-        self.assertGreater(again["then"][2]["delay"]["seconds"], 15)
+    def test_other_zones_are_seen_whatever_their_state(self):
+        # Variables come back as text and only plain values survive, like in Home Assistant.
         garden = Garden()
-        same = again["if"][0]["value_template"]
+        sequence = PACKAGE["script"]["retic_run_zone"]["sequence"]
+        garden.env.globals["states"].valve = [SimpleNamespace(entity_id=zone, state=state) for zone, state in (
+            (FRONT, "open"), (BACK, "open"), ("valve.retic_zone_6", "closing"), ("valve.retic_zone_7", "unavailable"), ("valve.other", "open"))]
+        context = dict(zone=FRONT, minutes=10)
+        for key, value in sequence[0]["variables"].items():
+            context[key] = garden.render_value(value, context)
+        self.assertEqual(context["others"], [BACK, "valve.retic_zone_6"])
+        self.assertEqual(context["unknown_others"], ["valve.retic_zone_7"])
+        closing = next(step for step in sequence if "if" in step and {"action": "script.retic_close_all"} in step["then"])
+        self.assertIn("stop", closing["then"][1]["then"][0])
+
+    def test_a_stuck_valve_stops_the_run(self):
+        garden = Garden()
+        loop = next(step for step in PACKAGE["script"]["retic_run_schedule"]["sequence"] if "repeat" in step)["repeat"]["sequence"]
+        check, again = loop[1], loop[2]
+        retry, stop = check["then"][1]["repeat"], check["then"][2]
+        self.assertEqual(retry["sequence"], [{"action": "script.retic_close_all"}])
+        self.assertIn("stop", stop["then"][0])
+        for state, stuck in (("closed", False), ("open", True), ("closing", True), ("unavailable", True)):
+            garden.env.globals["states"].valve = [SimpleNamespace(entity_id=BACK, state=state), SimpleNamespace(entity_id="valve.other", state="open")]
+            self.assertEqual(garden.render_value(stop["if"][0]["value_template"], {}), stuck)
+            self.assertEqual(garden.render_value(retry["while"][0]["value_template"], dict(repeat=SimpleNamespace(index=1))), stuck)
+            self.assertFalse(garden.render_value(retry["while"][0]["value_template"], dict(repeat=SimpleNamespace(index=5))))
+        self.assertGreater(again["then"][0]["delay"]["seconds"], 15)
         passes = [dict(entity=BACK), dict(entity=FRONT), dict(entity=FRONT)]
-        self.assertEqual([garden.render_value(same, dict(passes=passes, repeat=SimpleNamespace(index=i + 1, item=SimpleNamespace(entity=item["entity"]))))
+        self.assertEqual([garden.render_value(again["if"][0]["value_template"], dict(passes=passes, repeat=SimpleNamespace(index=i + 1, item=SimpleNamespace(entity=item["entity"]))))
                           for i, item in enumerate(passes)], [False, False, True])
 
     def test_finish_time_counts_the_waits(self):

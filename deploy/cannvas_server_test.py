@@ -1130,7 +1130,10 @@ class CannvasServerTest(unittest.TestCase):
             return self.module.retic_rain_around(state, now, start.replace(hour=20))
         # Before the start, later that night at a 25% chance, and past the 24 hours.
         self.assertEqual(around({"2026-12-23T10:00": (9, 100), "2026-12-23T18:00": (2, 50), "2026-12-23T22:00": (4, 25), "2026-12-24T23:00": (10, 100)}), (1.0, 1.0))
-        self.assertIsNone(self.module.retic_rain_around({}, now, start))
+        # Tomorrow evening: today's rain is already counted, and its 24 hours aren't forecast yet.
+        state = {"attributes": {"hourly": {"time": times, "precipitation": [1 if time == "2026-12-23T18:00" else 0 for time in times]}}}
+        self.assertEqual(self.module.retic_rain_around(state, now, start.replace(day=24, hour=20)), (0.0, None))
+        self.assertEqual(self.module.retic_rain_around({}, now, start), (None, None))
 
     def test_retic_plan_waters_a_watering_day_whatever_ran_before(self) -> None:
         # Three runs since Monday used to block Friday and Sunday.

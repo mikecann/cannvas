@@ -469,19 +469,9 @@ template:
                 {% set hot = high is number and high >= 36 %}
                 {# An evening run also replaces what the day has already taken. #}
                 {% set elapsed = [[(at.hour + at.minute / 60 - 6) / 12, 0] | max, 1] | min %}
-                {# Rain due before an evening start. Today's comes from the
-                   hours left until then, weighted by chance; rain after the
-                   start is the run's own decision. #}
+                {# Today's forecast rain is left to the run to weigh up, so a
+                   late change to it can't drop the run. #}
                 {% set ns.before = rain if at.hour >= 12 and day > 0 else 0 %}
-                {% if day == 0 and hourly is mapping %}
-                  {% set hour = now().strftime('%Y-%m-%dT%H:00') %}
-                  {% set start_at = at.strftime('%Y-%m-%dT%H:00') %}
-                  {% for time in hourly.time if time > hour and time <= start_at %}
-                    {% set h = hourly.time.index(time) %}
-                    {% set chance = hourly.precipitation_probability[h] if hourly.precipitation_probability is defined and hourly.precipitation_probability[h] is number else 100 %}
-                    {% set ns.before = ns.before + (hourly.precipitation[h] or 0) * chance / 100 %}
-                  {% endfor %}
-                {% endif %}
                 {% for zone, mm in ns.mm.items() %}
                   {% set loss = et * setup[zone].crop %}
                   {% set dry = [mm + loss * elapsed - ns.before, 0] | max %}
@@ -652,10 +642,11 @@ script:
     sequence:
       - variables:
           run_minutes: "{{ [[minutes | int(0), 1] | max, 15] | min }}"
-          retic_valves: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('entity_id', 'eq', zone) | list }}"
-          others: "{{ retic_valves | selectattr('state', 'in', ['open', 'opening', 'closing']) | map(attribute='entity_id') | list }}"
+          # Each of these is one template: a list of states saved in a variable
+          # turns into plain text, and filtering that finds nothing.
+          others: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('entity_id', 'eq', zone) | selectattr('state', 'in', ['open', 'opening', 'closing']) | map(attribute='entity_id') | list }}"
           # A zone in an unknown state might still be open, so don't start another.
-          unknown_others: "{{ retic_valves | selectattr('state', 'in', ['unknown', 'unavailable']) | map(attribute='entity_id') | list }}"
+          unknown_others: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('entity_id', 'eq', zone) | selectattr('state', 'in', ['unknown', 'unavailable']) | map(attribute='entity_id') | list }}"
       - condition: template
         value_template: >
           {{ is_state('input_boolean.retic_enabled', 'on')
@@ -908,19 +899,32 @@ script:
                   state: "off"
               then:
                 - stop: The retic was switched off
-            # The same zone again: make sure its last pass closed, or the WX8
-            # keeps its first timer and shuts it early. The wait is over 15
-            # seconds so Cannvas counts two runs.
+            # Every zone must read closed before the next opens. Give the last
+            # close time to show, then retry for a couple of minutes in case the
+            # controller dropped off Wi-Fi, and end the run if it never does.
+            - if:
+                - condition: template
+                  value_template: "{{ repeat.index > 1 }}"
+              then:
+                - wait_template: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('state', 'eq', 'closed') | list | length == 0 }}"
+                  timeout: "00:00:10"
+                  continue_on_timeout: true
+                - repeat:
+                    while:
+                      - condition: template
+                        value_template: "{{ repeat.index <= 4 and states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('state', 'eq', 'closed') | list | length > 0 }}"
+                    sequence:
+                      - action: script.retic_close_all
+                - if:
+                    - condition: template
+                      value_template: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('state', 'eq', 'closed') | list | length > 0 }}"
+                  then:
+                    - stop: A zone didn't close
+            # The same zone again: wait over 15 seconds, so Cannvas counts two runs.
             - if:
                 - condition: template
                   value_template: "{{ repeat.index > 1 and passes[repeat.index - 2].entity == repeat.item.entity }}"
               then:
-                - action: script.retic_close_all
-                - if:
-                    - condition: template
-                      value_template: "{{ not is_state(repeat.item.entity, 'closed') }}"
-                  then:
-                    - stop: The zone didn't close
                 - delay:
                     seconds: 20
             - action: script.retic_run_zone
