@@ -324,12 +324,13 @@ class LongRunTest(unittest.TestCase):
         garden = Garden()
         sequence = PACKAGE["script"]["retic_run_zone"]["sequence"]
         garden.env.globals["states"].valve = [SimpleNamespace(entity_id=zone, state=state) for zone, state in (
-            (FRONT, "open"), (BACK, "open"), ("valve.retic_zone_6", "closing"), ("valve.retic_zone_7", "unavailable"), ("valve.other", "open"))]
+            (FRONT, "open"), (BACK, "open"), ("valve.retic_zone_6", "closing"), ("valve.retic_zone_7", "unavailable"),
+            ("valve.retic_zone_8", "opening"), ("valve.retic_front_garden_beds", "unknown"), ("valve.retic_back_flower_beds", "closed"), ("valve.other", "open"))]
         context = dict(zone=FRONT, minutes=10)
         for key, value in sequence[0]["variables"].items():
             context[key] = garden.render_value(value, context)
-        self.assertEqual(context["others"], [BACK, "valve.retic_zone_6"])
-        self.assertEqual(context["unknown_others"], ["valve.retic_zone_7"])
+        self.assertEqual(context["others"], [BACK, "valve.retic_zone_6", "valve.retic_zone_8"])
+        self.assertEqual(context["unknown_others"], ["valve.retic_zone_7", "valve.retic_front_garden_beds"])
         closing = next(step for step in sequence if "if" in step and {"action": "script.retic_close_all"} in step["then"])
         self.assertIn("stop", closing["then"][1]["then"][0])
 
@@ -337,7 +338,7 @@ class LongRunTest(unittest.TestCase):
         garden = Garden()
         loop = next(step for step in PACKAGE["script"]["retic_run_schedule"]["sequence"] if "repeat" in step)["repeat"]["sequence"]
         check, again = loop[1], loop[2]
-        retry, stop = check["then"][1]["repeat"], check["then"][2]
+        retry, stop = check["then"][2]["repeat"], check["then"][3]
         self.assertEqual(retry["sequence"], [{"action": "script.retic_close_all"}])
         self.assertIn("stop", stop["then"][0])
         for state, stuck in (("closed", False), ("open", True), ("closing", True), ("unavailable", True)):

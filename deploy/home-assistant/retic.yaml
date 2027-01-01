@@ -703,7 +703,9 @@ script:
           timestamp: "{{ ends }}"
       - delay:
           seconds: "{{ [ends - now().timestamp(), 0] | max }}"
+      # A Wi-Fi error here mustn't end a scheduled run before its own retries.
       - action: valve.close_valve
+        continue_on_error: true
         target:
           entity_id: "{{ zone }}"
 
@@ -883,7 +885,7 @@ script:
               # Start to finish: the time spent deciding, the watering, and the
               # time to close each zone and wait before the same one again.
               planned: >-
-                {% set ns = namespace(seconds=(now() - as_datetime(started)).total_seconds() + planned * 60 + 5 * passes | length) %}
+                {% set ns = namespace(seconds=(now() - as_datetime(started)).total_seconds() + planned * 60 + 8 * passes | length) %}
                 {% for item in passes %}
                   {% if not loop.first and item.entity == loop.previtem.entity %}{% set ns.seconds = ns.seconds + 20 %}{% endif %}
                 {% endfor %}
@@ -906,6 +908,10 @@ script:
                 - condition: template
                   value_template: "{{ repeat.index > 1 }}"
               then:
+                # The WX8 can echo closed, open, closed within a couple of
+                # seconds, so let it settle before believing it.
+                - delay:
+                    seconds: 3
                 - wait_template: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('state', 'eq', 'closed') | list | length == 0 }}"
                   timeout: "00:00:10"
                   continue_on_timeout: true
@@ -931,6 +937,10 @@ script:
               data:
                 zone: "{{ repeat.item.entity }}"
                 minutes: "{{ repeat.item.minutes }}"
+      # Nothing follows the last pass to catch a close that didn't take.
+      - delay:
+          seconds: 3
+      - action: script.retic_close_all
       - if:
           - condition: template
             value_template: "{{ logged }}"
