@@ -941,6 +941,12 @@ script:
       - delay:
           seconds: 3
       - action: script.retic_close_all
+      # Still not closed: stop here, so the run is logged as stopped.
+      - if:
+          - condition: template
+            value_template: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('state', 'eq', 'closed') | list | length > 0 }}"
+        then:
+          - stop: A zone didn't close
       - if:
           - condition: template
             value_template: "{{ logged }}"

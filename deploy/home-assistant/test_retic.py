@@ -346,6 +346,10 @@ class LongRunTest(unittest.TestCase):
             self.assertEqual(garden.render_value(stop["if"][0]["value_template"], {}), stuck)
             self.assertEqual(garden.render_value(retry["while"][0]["value_template"], dict(repeat=SimpleNamespace(index=1))), stuck)
             self.assertFalse(garden.render_value(retry["while"][0]["value_template"], dict(repeat=SimpleNamespace(index=5))))
+        # The last pass gets the same check before the run is logged as watered.
+        steps = PACKAGE["script"]["retic_run_schedule"]["sequence"]
+        last = steps[steps.index({"action": "script.retic_close_all"}) + 1]
+        self.assertEqual(last, stop)
         self.assertGreater(again["then"][0]["delay"]["seconds"], 15)
         passes = [dict(entity=BACK), dict(entity=FRONT), dict(entity=FRONT)]
         self.assertEqual([garden.render_value(again["if"][0]["value_template"], dict(passes=passes, repeat=SimpleNamespace(index=i + 1, item=SimpleNamespace(entity=item["entity"]))))
