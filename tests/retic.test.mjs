@@ -466,7 +466,7 @@ test("an older week shows seven past days, with planned bars only on coming days
   assert.ok(older.every((day) => !day.isToday && !day.isForecast && day.planned == null));
 });
 
-test("a scheduled run's finish covers every pass, and holds between them", () => {
+test("a scheduled run's finish comes from its planned time, even with no zone open", () => {
   const run = { at: "2026-11-11T20:00:00+08:00", result: "watering", reason: null, minutes: null, plannedMinutes: 153, rainBefore: 0, rainAfter: 0 };
   const status = ready({ history: [run] });
   status.schedule = { ...status.schedule, running: true };

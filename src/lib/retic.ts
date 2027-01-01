@@ -38,7 +38,7 @@ export type ReticRun = {
   result: "watering" | "watered" | "stopped" | "skipped";
   reason: string | null;
   minutes: number | null;
-  /** What the run set out to water, in minutes, from when it starts. */
+  /** How long the whole run should take from when it starts, waits between passes included. */
   plannedMinutes?: number | null;
   rainBefore: number | null;
   rainAfter: number | null;

@@ -294,6 +294,10 @@ class LongRunTest(unittest.TestCase):
         garden.daily["precipitation_sum"] = [0, 0, 0]
         garden.weather.attributes["hourly"] = dict(time=[], precipitation=[])
         self.assertTrue(garden.render_sensor(block, None, None).state.startswith("2026-12-16"))
+        # Rain forecast after the start is left to the run to weigh up.
+        garden.daily["precipitation_sum"] = [0, 6, 0]
+        garden.weather.attributes["hourly"] = dict(time=["2026-12-16T22:00"], precipitation=[6], precipitation_probability=[25])
+        self.assertTrue(garden.render_sensor(block, None, None).state.startswith("2026-12-16"))
 
     def decide(self, garden, **context):
         variables = next(a["variables"] for a in PACKAGE["automation"][0]["actions"] if "decision" in a.get("variables", {}))
@@ -314,6 +318,30 @@ class LongRunTest(unittest.TestCase):
         self.assertEqual(self.decide(garden)[FRONT], 20)
         garden.dry.attributes["short"] = {FRONT: 40, BACK: 0}
         self.assertEqual(self.decide(garden)[FRONT], 45)
+
+    def test_a_stuck_valve_stops_the_run(self):
+        # A failed condition only leaves its own block, so these must be stops.
+        zone_run = PACKAGE["script"]["retic_run_zone"]["sequence"]
+        closing = next(step for step in zone_run if "if" in step and {"action": "script.retic_close_all"} in step["then"])
+        self.assertIn("stop", closing["then"][1]["then"][0])
+        loop = next(step for step in PACKAGE["script"]["retic_run_schedule"]["sequence"] if "repeat" in step)["repeat"]["sequence"]
+        again = loop[1]
+        self.assertEqual(again["then"][0], {"action": "script.retic_close_all"})
+        self.assertIn("stop", again["then"][1]["then"][0])
+        self.assertGreater(again["then"][2]["delay"]["seconds"], 15)
+        garden = Garden()
+        same = again["if"][0]["value_template"]
+        passes = [dict(entity=BACK), dict(entity=FRONT), dict(entity=FRONT)]
+        self.assertEqual([garden.render_value(same, dict(passes=passes, repeat=SimpleNamespace(index=i + 1, item=SimpleNamespace(entity=item["entity"]))))
+                          for i, item in enumerate(passes)], [False, False, True])
+
+    def test_finish_time_counts_the_waits(self):
+        garden = Garden()
+        sequence = PACKAGE["script"]["retic_run_schedule"]["sequence"]
+        event = next(step for block in sequence if "then" in block for step in block["then"] if step.get("event_data", {}).get("result") == "watering")
+        started = (garden.now - timedelta(seconds=30)).isoformat()
+        passes = [dict(entity=FRONT), dict(entity=FRONT), dict(entity=FRONT)]
+        self.assertEqual(garden.render_value(event["event_data"]["planned"], dict(started=started, planned=45, passes=passes)), 47)
 
     def test_long_zones_run_in_passes(self):
         garden = Garden()

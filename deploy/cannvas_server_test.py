@@ -1120,6 +1120,18 @@ class CannvasServerTest(unittest.TestCase):
         wet["daily"]["precipitation_sum"] = [20.0 if day == "2026-12-24" else 0.0 for day in self.RETIC_DAYS]
         self.assertEqual(self.module.retic_plan(by_id, now)[0]["reason"], "rain due")
 
+    def test_retic_plan_weighs_the_hours_around_an_evening_start(self) -> None:
+        now = datetime.fromisoformat("2026-12-23T13:00:00+08:00")
+        start = datetime.fromisoformat("2026-12-23T00:00:00+08:00")
+        times = [(start + timedelta(hours=hour)).strftime("%Y-%m-%dT%H:00") for hour in range(49)]
+        def around(rain):
+            state = {"attributes": {"hourly": {"time": times, "precipitation": [rain.get(time, (0, 0))[0] for time in times],
+                                               "precipitation_probability": [rain.get(time, (0, 0))[1] for time in times]}}}
+            return self.module.retic_rain_around(state, now, start.replace(hour=20))
+        # Before the start, later that night at a 25% chance, and past the 24 hours.
+        self.assertEqual(around({"2026-12-23T10:00": (9, 100), "2026-12-23T18:00": (2, 50), "2026-12-23T22:00": (4, 25), "2026-12-24T23:00": (10, 100)}), (1.0, 1.0))
+        self.assertIsNone(self.module.retic_rain_around({}, now, start))
+
     def test_retic_plan_waters_a_watering_day_whatever_ran_before(self) -> None:
         # Three runs since Monday used to block Friday and Sunday.
         by_id = self.plan_states(

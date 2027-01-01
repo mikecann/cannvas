@@ -427,7 +427,7 @@ template:
           {% set daily = state_attr('sensor.retic_weather', 'daily') %}
           {% set hourly = state_attr('sensor.retic_weather', 'hourly') %}
           {% set credit = state_attr('sensor.retic_dryness', 'credit') or {} %}
-          {% set ns = namespace(next=none, mm={}, sum=0, n=0, rain_today=0) %}
+          {% set ns = namespace(next=none, mm={}, sum=0, n=0, rain_today=0, before=0) %}
           {% if auto_from is not none and short is mapping and setup is mapping and daily is mapping %}
             {% set today = now().date().isoformat() %}
             {# If yesterday's totals are late, keep today's check so the
@@ -469,9 +469,22 @@ template:
                 {% set hot = high is number and high >= 36 %}
                 {# An evening run also replaces what the day has already taken. #}
                 {% set elapsed = [[(at.hour + at.minute / 60 - 6) / 12, 0] | max, 1] | min %}
+                {# Rain due before an evening start. Today's comes from the
+                   hours left until then, weighted by chance; rain after the
+                   start is the run's own decision. #}
+                {% set ns.before = rain if at.hour >= 12 and day > 0 else 0 %}
+                {% if day == 0 and hourly is mapping %}
+                  {% set hour = now().strftime('%Y-%m-%dT%H:00') %}
+                  {% set start_at = at.strftime('%Y-%m-%dT%H:00') %}
+                  {% for time in hourly.time if time > hour and time <= start_at %}
+                    {% set h = hourly.time.index(time) %}
+                    {% set chance = hourly.precipitation_probability[h] if hourly.precipitation_probability is defined and hourly.precipitation_probability[h] is number else 100 %}
+                    {% set ns.before = ns.before + (hourly.precipitation[h] or 0) * chance / 100 %}
+                  {% endfor %}
+                {% endif %}
                 {% for zone, mm in ns.mm.items() %}
                   {% set loss = et * setup[zone].crop %}
-                  {% set dry = [mm + loss * elapsed - (rain if at.hour >= 12 else 0), 0] | max %}
+                  {% set dry = [mm + loss * elapsed - ns.before, 0] | max %}
                   {% if dry > 2 * setup[zone].rate and (dry + loss * (1 - elapsed) >= setup[zone].trigger or (hot and dry >= setup[zone].trigger / 2)) %}
                     {% set ns.next = at %}
                   {% endif %}
@@ -640,7 +653,7 @@ script:
       - variables:
           run_minutes: "{{ [[minutes | int(0), 1] | max, 15] | min }}"
           retic_valves: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('entity_id', 'eq', zone) | list }}"
-          others: "{{ retic_valves | selectattr('state', 'in', ['open', 'opening']) | map(attribute='entity_id') | list }}"
+          others: "{{ retic_valves | selectattr('state', 'in', ['open', 'opening', 'closing']) | map(attribute='entity_id') | list }}"
           # A zone in an unknown state might still be open, so don't start another.
           unknown_others: "{{ retic_valves | selectattr('state', 'in', ['unknown', 'unavailable']) | map(attribute='entity_id') | list }}"
       - condition: template
@@ -654,9 +667,13 @@ script:
             value_template: "{{ others | length > 0 }}"
         then:
           - action: script.retic_close_all
-          # Never water two zones at once.
-          - condition: template
-            value_template: "{{ expand(others) | selectattr('state', 'ne', 'closed') | list | length == 0 }}"
+          # Never water two zones at once. A failed condition would only leave
+          # this block, so stop the whole script.
+          - if:
+              - condition: template
+                value_template: "{{ expand(others) | selectattr('state', 'ne', 'closed') | list | length > 0 }}"
+            then:
+              - stop: Another zone didn't close
       # The WX8 can carry out a Stop's close a second or two late, after the
       # next start, which left it timing a run with the zone shut (17 Dec).
       # Check the zone is still open a few seconds on, and open it again if not.
@@ -872,7 +889,14 @@ script:
             event_data:
               at: "{{ started }}"
               result: watering
-              planned: "{{ planned }}"
+              # Start to finish: the time spent deciding, the watering, and the
+              # time to close each zone and wait before the same one again.
+              planned: >-
+                {% set ns = namespace(seconds=(now() - as_datetime(started)).total_seconds() + planned * 60 + 5 * passes | length) %}
+                {% for item in passes %}
+                  {% if not loop.first and item.entity == loop.previtem.entity %}{% set ns.seconds = ns.seconds + 20 %}{% endif %}
+                {% endfor %}
+                {{ (ns.seconds / 60) | round(0, 'ceil') | int }}
               rain_before: "{{ past }}"
               rain_after: "{{ ahead }}"
       - repeat:

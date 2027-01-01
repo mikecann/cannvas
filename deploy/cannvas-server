@@ -1077,6 +1077,34 @@ def format_retic_auto_days(weekdays: list[int]) -> str:
     return "Auto waters " + (f"{', '.join(names[:-1])} and {names[-1]}" if len(names) > 1 else names[0])
 
 
+def retic_rain_around(state: dict[str, Any], now: datetime, at: datetime) -> tuple[float, float] | None:
+    """Rain expected from now until `at`, and in the 24 hours after it, each hour
+    weighted by its chance like Home Assistant's rain_coming. None when the
+    hourly forecast doesn't reach that far."""
+    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+    hourly = attributes.get("hourly")
+    if not isinstance(hourly, dict) or not isinstance(hourly.get("time"), list) or not isinstance(hourly.get("precipitation"), list):
+        return None
+    times, amounts = hourly["time"], hourly["precipitation"]
+    chances = hourly.get("precipitation_probability")
+    chances = chances if isinstance(chances, list) else []
+    hour, start, end = (moment.strftime("%Y-%m-%dT%H:00") for moment in (now, at, at + timedelta(hours=24)))
+    if end not in times:
+        return None
+    before = after = 0.0
+    for index, time in enumerate(times):
+        mm = number(amounts[index]) if index < len(amounts) else None
+        if mm is None or not isinstance(time, str) or time <= hour or time > end:
+            continue
+        chance = number(chances[index]) if index < len(chances) else None
+        mm *= (100 if chance is None else chance) / 100
+        if time <= start:
+            before += mm
+        else:
+            after += mm
+    return before, after
+
+
 def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pending: tuple[str, Any] | None = None) -> list[dict[str, Any]]:
     """The next few mornings: which zones each should water and for how long, with a reason when none.
 
@@ -1157,9 +1185,16 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
         upcoming = at + timedelta(minutes=5) > current
         # How much of the day's evaporation is gone by the start, 6 am to 6 pm.
         elapsed = min(max((start_hour + start_minute / 60 - 6) / 12, 0.0), 1.0)
-        mm_at_start = {entity_id: max(mm[entity_id] + et * settings["crop"] * elapsed - (rain if start_hour >= 12 else 0.0), 0.0) for entity_id, settings in zone_setup.items()}
-        # The rain still to come: an evening run's is mostly tomorrow's.
-        ahead = (weather.get((day + timedelta(days=1)).isoformat()) or {}).get("rain") or 0.0 if start_hour >= 12 else rain
+        # Rain before the start and in the 24 hours after it. Past the hourly
+        # forecast, a morning run goes by its own day and an evening one by the next.
+        hourly_rain = retic_rain_around(weather_state, current, at)
+        if hourly_rain is not None:
+            before, ahead = hourly_rain
+        elif start_hour >= 12:
+            before, ahead = rain, (weather.get((day + timedelta(days=1)).isoformat()) or {}).get("rain") or 0.0
+        else:
+            before, ahead = 0.0, rain
+        mm_at_start = {entity_id: max(mm[entity_id] + et * settings["crop"] * elapsed - before, 0.0) for entity_id, settings in zone_setup.items()}
         chosen: list[dict[str, Any]] = []
         reason: str | None = None
 
