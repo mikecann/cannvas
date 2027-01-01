@@ -101,7 +101,7 @@ export function ReticApp() {
     if (!retic) return;
     if (switchPending != null && retic.enabled === switchPending) setSwitchPending(null);
     if (starting && retic.zones?.some(({ entityId, open }) => open && entityId === starting)) setStarting(null);
-    if (stopping && !anyOpen && !retic.queue?.length) setStopping(false);
+    if (stopping && !anyOpen && !retic.queue?.length && !retic.schedule?.running) setStopping(false);
     if (prevAnyOpen.current !== null && prevAnyOpen.current !== anyOpen) void refreshRuns();
     prevAnyOpen.current = anyOpen;
   }, [retic, anyOpen, starting, stopping, switchPending, refreshRuns]);
@@ -267,7 +267,7 @@ export function ReticApp() {
             ))}
           </div>
           {/* Under the zones, so it showing up never moves a button about to be tapped. */}
-          {(anyOpen || queue.length > 0 || stopping) && (
+          {(anyOpen || queue.length > 0 || retic.schedule?.running || stopping) && (
             <div className="retic-queue-actions">
               {waitingCount > 0 && (
                 <button className="retic-clear" onClick={() => changeQueue({ action: "clear" })} disabled={stopping}>
@@ -1156,7 +1156,7 @@ function ScheduleInfo({ retic, rain, refresh, startEditing, onClose }: {
             {schedule?.mode !== "fixed" && (retic.dryness ?? []).length > 0 && (
               <p>
                 <strong>Right now:</strong>{" "}
-                {(retic.dryness ?? []).filter(({ entityId }) => order.some((zone) => zone.entityId === entityId)).map(({ entityId, minutes }) => `${(names.get(entityId) ?? entityId).toLowerCase()} ${minutes < 3 ? "is fine" : `needs ${Math.min(minutes, 15)} min`}`).join(", ")}.
+                {(retic.dryness ?? []).filter(({ entityId }) => order.some((zone) => zone.entityId === entityId)).map(({ entityId, minutes }) => `${(names.get(entityId) ?? entityId).toLowerCase()} ${minutes < 3 ? "is fine" : `needs ${Math.min(minutes, MAX_PLAN_MINUTES)} min`}`).join(", ")}.
               </p>
             )}
             <dl>

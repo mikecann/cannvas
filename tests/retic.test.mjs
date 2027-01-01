@@ -465,3 +465,10 @@ test("an older week shows seven past days, with planned bars only on coming days
   assert.deepEqual(older.map(({ date }) => date), ["2026-12-08", "2026-12-09", "2026-12-10", "2026-12-11", "2026-12-12", "2026-12-13", "2026-12-14"]);
   assert.ok(older.every((day) => !day.isToday && !day.isForecast && day.planned == null));
 });
+
+test("a scheduled run's finish covers every pass, and holds between them", () => {
+  const run = { at: "2026-11-11T20:00:00+08:00", result: "watering", reason: null, minutes: null, plannedMinutes: 153, rainBefore: 0, rainAfter: 0 };
+  const status = ready({ history: [run] });
+  status.schedule = { ...status.schedule, running: true };
+  assert.deepEqual(reticOutlook(status, null, Date.parse("2026-11-11T20:30:00+08:00")), { headline: "Watering now, done about 10:33 pm", detail: "Between zones", tone: "watering" });
+});

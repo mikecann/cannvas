@@ -330,9 +330,9 @@ secret Home Assistant won't load its configuration.
   A day only counts once weather fetched after it ended has both its
   numbers, so a forecast is never taken as what happened. Runs give each zone
   what it's short less the rain since midnight, plus the evaporation since 6am
-  that day, up to 45 minutes, and a zone needing under 3 minutes waits. The
-  WX8 stops a zone after 15 minutes, so longer ones run in even passes, every
-  zone's first before any second, which lets the water soak in. Each zone's trigger (7 mm,
+  that day, up to 45 minutes, and a zone needing under 3 minutes waits. Each
+  pass is at most 15 minutes, so longer ones run in even passes, every zone's
+  first before any second, which lets the water soak in. Each zone's trigger (7 mm,
   about what a lawn's roots reach in sand) is kept under what 45 minutes puts
   back, or it could never catch up. The crop factors (0.7 lawn, 0.5 beds, but 0.7 for the front
   beds, which has two lawn heads on it) and

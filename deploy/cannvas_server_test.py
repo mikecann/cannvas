@@ -759,8 +759,8 @@ class CannvasServerTest(unittest.TestCase):
         self.assertTrue(value["available"])
         # The run log passes through, dropping anything malformed.
         self.assertEqual(value["history"], [
-            {"at": "2026-09-26T06:00:00+08:00", "result": "watered", "reason": None, "minutes": 65, "rainBefore": 0.0, "rainAfter": 0.2},
-            {"at": "2026-09-29T06:00:00+08:00", "result": "skipped", "reason": "4.1 mm of rain in the last 24 hours", "minutes": None, "rainBefore": 4.1, "rainAfter": None},
+            {"at": "2026-09-26T06:00:00+08:00", "result": "watered", "reason": None, "minutes": 65, "plannedMinutes": None, "rainBefore": 0.0, "rainAfter": 0.2},
+            {"at": "2026-09-29T06:00:00+08:00", "result": "skipped", "reason": "4.1 mm of rain in the last 24 hours", "minutes": None, "plannedMinutes": None, "rainBefore": 4.1, "rainAfter": None},
         ])
         self.assertEqual([path for path, _ in FakeUpstream.requests], ["/api/states"])
 
@@ -1046,10 +1046,10 @@ class CannvasServerTest(unittest.TestCase):
     RETIC_MAX = [33.2, 33.5, 32.2, 22.9, 22.4, 24.0, 22.7, 23.2, 26.5, 29.7, 32.8, 33.1, 31.0, 30.3, 23.9, 25.8, 29.8, 31.5]
     RETIC_SETUP = {
         "valve.retic_back_grass_right": {"crop": 0.805, "rate": 0.6, "trigger": 5.0},
-        "valve.retic_back_grass_left": {"crop": 0.805, "rate": 1.0, "trigger": 5.0},
+        "valve.retic_back_grass_left": {"crop": 0.805, "rate": 0.8, "trigger": 5.0},
         "valve.retic_back_flower_beds": {"crop": 0.575, "rate": 0.6, "trigger": 5.0},
         "valve.retic_front_garden_beds": {"crop": 0.805, "rate": 0.6, "trigger": 5.0},
-        "valve.retic_front_grass": {"crop": 0.805, "rate": 0.7, "trigger": 5.0},
+        "valve.retic_front_grass": {"crop": 0.805, "rate": 0.5, "trigger": 5.0},
     }
     RETIC_ZONE_MAX = [
         {"entity": "valve.retic_back_grass_right", "minutes": 15},
@@ -1093,12 +1093,12 @@ class CannvasServerTest(unittest.TestCase):
         self.assertEqual(plan[1]["at"], "2026-12-23T06:00:00+08:00")
         self.assertEqual(plan[1]["zones"], [
             {"entityId": "valve.retic_back_grass_right", "minutes": 25},
-            {"entityId": "valve.retic_back_grass_left", "minutes": 10},
+            {"entityId": "valve.retic_back_grass_left", "minutes": 13},
             {"entityId": "valve.retic_back_flower_beds", "minutes": 12},
             {"entityId": "valve.retic_front_garden_beds", "minutes": 17},
-            {"entityId": "valve.retic_front_grass", "minutes": 14},
+            {"entityId": "valve.retic_front_grass", "minutes": 20},
         ])
-        self.assertEqual(plan[1]["totalMinutes"], 78)
+        self.assertEqual(plan[1]["totalMinutes"], 87)
         self.assertIsNone(plan[1]["reason"])
         self.assertEqual(plan[2]["reason"], "Auto waters Sunday, Wednesday and Friday")
 
@@ -1109,7 +1109,16 @@ class CannvasServerTest(unittest.TestCase):
         by_id["sensor.retic_next_run"]["attributes"]["start"] = "20:00"
         evening = self.module.retic_plan(by_id, now)[0]["zones"]
         # 10 mm short, then 10 plus the day's 7.48 x 0.805.
-        self.assertEqual([zone["minutes"] for zone in morning + evening], [10, 17])
+        self.assertEqual([zone["minutes"] for zone in morning + evening], [13, 21])
+        # Rain already fallen pays for the day's loss before anything's short.
+        wet = by_id["sensor.retic_weather"]["attributes"]
+        wet["hourly"] = {"time": ["2026-12-23T03:00"], "precipitation": [14.0]}
+        wet["daily"]["precipitation_sum"] = [14.0 if day == "2026-12-23" else 0.0 for day in self.RETIC_DAYS]
+        self.assertEqual(self.module.retic_plan(by_id, now)[0]["zones"], [])
+        # Tomorrow's rain counts against tonight's run.
+        wet["hourly"] = {"time": [], "precipitation": []}
+        wet["daily"]["precipitation_sum"] = [20.0 if day == "2026-12-24" else 0.0 for day in self.RETIC_DAYS]
+        self.assertEqual(self.module.retic_plan(by_id, now)[0]["reason"], "rain due")
 
     def test_retic_plan_waters_a_watering_day_whatever_ran_before(self) -> None:
         # Three runs since Monday used to block Friday and Sunday.

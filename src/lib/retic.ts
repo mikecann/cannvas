@@ -38,6 +38,8 @@ export type ReticRun = {
   result: "watering" | "watered" | "stopped" | "skipped";
   reason: string | null;
   minutes: number | null;
+  /** What the run set out to water, in minutes, from when it starts. */
+  plannedMinutes?: number | null;
   rainBefore: number | null;
   rainAfter: number | null;
 };
@@ -313,6 +315,13 @@ export function reticOutlook(
   if (!status.available) return { headline: "Controller offline", detail: "Check it's plugged in and on Wi-Fi", tone: "warn" };
 
   const open = status.zones?.find((zone) => zone.open);
+  // A scheduled run can water a zone in several passes, with gaps between, so
+  // its finish comes from what the whole run set out to do.
+  const run = schedule?.running ? status.history?.at(-1) : null;
+  if (run?.result === "watering" && run.plannedMinutes) {
+    const ends = Date.parse(run.at) + run.plannedMinutes * 60_000;
+    return { headline: ends > now ? `Watering now, done about ${clockLabel(ends)}` : "Watering now, nearly done", detail: open?.name ?? "Between zones", tone: "watering" };
+  }
   if (open) {
     const minutes = zoneMinutesLeft(status, open, now);
     const order = schedule?.zones ?? [];

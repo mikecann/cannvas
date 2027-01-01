@@ -14,9 +14,6 @@ PACKAGE = yaml.safe_load(Path(__file__).with_name("retic.yaml").read_text().repl
 DRY, NEXT = PACKAGE["template"][2:4]
 FRONT = "valve.retic_front_grass"
 BACK = "valve.retic_back_grass_left"
-# The sums below use fixed rates, so tuning the real ones doesn't change them.
-DRY["variables"]["base_setup"][FRONT]["rate"] = 0.7
-DRY["variables"]["base_setup"][BACK]["rate"] = 1.0
 
 
 def parse_datetime(value, default=None):
@@ -34,6 +31,8 @@ class Garden:
         self.weather = SimpleNamespace(state=self.now.isoformat(), attributes=dict(daily=self.daily))
         self.dry = SimpleNamespace(state="2026-12-14", attributes=dict(short={FRONT: 3.8, BACK: 3.8}))
         self.history_state = "empty"
+        # Round rates for the sums below, so tuning the real ones doesn't move them.
+        self.rates = {FRONT: 0.7, BACK: 1.0}
 
         def states(key):
             return {"sensor.retic_dryness": self.dry.state, "sensor.retic_history": self.history_state,
@@ -68,6 +67,8 @@ class Garden:
         context = dict(trigger=trigger, this=previous)
         for key, value in block["variables"].items():
             context[key] = self.render_value(value, context)
+            if key == "base_setup":
+                context[key] = {zone: dict(setup, rate=self.rates.get(zone, setup["rate"])) for zone, setup in value.items()}
         sensor = block["sensor"][0]
         return SimpleNamespace(state=self.render_value(sensor["state"], context),
             attributes={key: self.render_value(value, context) for key, value in sensor["attributes"].items()})
@@ -276,6 +277,24 @@ class ReticTest(unittest.TestCase):
 
 
 class LongRunTest(unittest.TestCase):
+    def test_lawn_rates_are_the_ones_chosen(self):
+        rates = {zone: DRY["variables"]["base_setup"][zone]["rate"] for zone in (FRONT, BACK)}
+        self.assertEqual(rates, {FRONT: 0.5, BACK: 0.8})
+
+    def test_rain_pays_for_the_days_loss_first(self):
+        garden = Garden()
+        garden.now = garden.now.replace(day=16, hour=19)
+        garden.weather.state = garden.now.isoformat()
+        garden.dry.state = "2026-12-15"
+        garden.dry.attributes.update(short={FRONT: 2}, credit={}, setup={FRONT: dict(crop=0.8, rate=0.5, trigger=5)})
+        garden.daily["precipitation_sum"] = [0, 6, 0]
+        garden.weather.attributes["hourly"] = dict(time=["2026-12-16T10:00"], precipitation=[6])
+        block = dict(NEXT, variables=dict(NEXT["variables"], start="20:00"))
+        self.assertFalse(str(garden.render_sensor(block, None, None).state).startswith("2026-12-16"))
+        garden.daily["precipitation_sum"] = [0, 0, 0]
+        garden.weather.attributes["hourly"] = dict(time=[], precipitation=[])
+        self.assertTrue(garden.render_sensor(block, None, None).state.startswith("2026-12-16"))
+
     def decide(self, garden, **context):
         variables = next(a["variables"] for a in PACKAGE["automation"][0]["actions"] if "decision" in a.get("variables", {}))
         garden.env.globals["states"].sensor.retic_next_run.attributes["zones"] = [dict(entity=zone, minutes=15) for zone in (BACK, FRONT)]

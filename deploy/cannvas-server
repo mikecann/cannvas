@@ -755,9 +755,9 @@ RETIC_LEVELS = ("greener", "normal", "saver")
 # How many mm of water each zone is short, from rain and evaporation, kept by
 # the Home Assistant package for automatic amounts.
 RETIC_DRYNESS = "sensor.retic_dryness"
-# Starts every 15 minutes, 4 to 8 am or 6 to 9 pm, so even all five zones at 15
-# minutes finish before 9:30 am or 10:30 pm. Busselton Water allows sprinklers
-# before 9 am or after 6 pm.
+# Starts every 15 minutes, 4 to 8 am or 6 to 9 pm, since Busselton Water
+# allows sprinklers before 9 am or after 6 pm. Nothing trims a long run that
+# started in the morning: five zones at 45 minutes take nearly four hours.
 RETIC_START_TIMES = tuple(
     f"{minutes // 60:02d}:{minutes % 60:02d}"
     for first, last in ((4, 8), (18, 21))
@@ -826,6 +826,7 @@ def retic_history(state: dict[str, Any]) -> list[dict[str, Any]]:
             "result": entry["result"],
             "reason": reason if isinstance(reason, str) and reason else None,
             "minutes": number(entry.get("minutes")),
+            "plannedMinutes": number(entry.get("planned")),
             "rainBefore": number(entry.get("rainBefore")),
             "rainAfter": number(entry.get("rainAfter")),
         })
@@ -1130,7 +1131,7 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
         if crop is None or rate is None or rate <= 0 or trigger is None or zone_short is None:
             continue
         zone_setup[entity_id] = {"crop": crop, "rate": rate, "trigger": trigger}
-        mm[entity_id] = max(zone_short - rain_today, 0.0) - (number(credit.get(entity_id)) or 0.0)
+        mm[entity_id] = zone_short - rain_today - (number(credit.get(entity_id)) or 0.0)
 
     next_state = known_state(by_id.get(RETIC_NEXT_RUN) or {})
     next_day = None
@@ -1156,7 +1157,9 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
         upcoming = at + timedelta(minutes=5) > current
         # How much of the day's evaporation is gone by the start, 6 am to 6 pm.
         elapsed = min(max((start_hour + start_minute / 60 - 6) / 12, 0.0), 1.0)
-        mm_at_start = {entity_id: max(mm[entity_id] + et * settings["crop"] * elapsed, 0.0) for entity_id, settings in zone_setup.items()}
+        mm_at_start = {entity_id: max(mm[entity_id] + et * settings["crop"] * elapsed - (rain if start_hour >= 12 else 0.0), 0.0) for entity_id, settings in zone_setup.items()}
+        # The rain still to come: an evening run's is mostly tomorrow's.
+        ahead = (weather.get((day + timedelta(days=1)).isoformat()) or {}).get("rain") or 0.0 if start_hour >= 12 else rain
         chosen: list[dict[str, Any]] = []
         reason: str | None = None
 
@@ -1190,7 +1193,7 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
                 # sensor.retic_next_run's test for a morning worth checking.
                 due = any(
                     mm_at_start[entity_id] > 2 * settings["rate"]
-                    and (mm[entity_id] + et * settings["crop"] >= settings["trigger"] or (hot and mm_at_start[entity_id] >= settings["trigger"] / 2))
+                    and (mm_at_start[entity_id] + et * settings["crop"] * (1 - elapsed) >= settings["trigger"] or (hot and mm_at_start[entity_id] >= settings["trigger"] / 2))
                     for entity_id, settings in zone_setup.items()
                 )
                 go = False
@@ -1200,8 +1203,8 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
                     if settings is None:
                         continue
                     zone_mm = mm_at_start[entity_id]
-                    covered = zone_mm > 0 and rain >= 0.8 * zone_mm
-                    minutes = min(math.ceil(round(max(zone_mm - rain, 0.0) / settings["rate"], 2)), RETIC_MAX_MINUTES)
+                    covered = zone_mm > 0 and ahead >= 0.8 * zone_mm
+                    minutes = min(math.ceil(round(max(zone_mm - ahead, 0.0) / settings["rate"], 2)), RETIC_MAX_MINUTES)
                     needs = zone_mm + et * settings["crop"] * (1 - elapsed) >= settings["trigger"] or (hot and zone_mm >= settings["trigger"] / 2)
                     covered_need = covered_need or (needs and covered)
                     go = go or (needs and not covered and minutes >= 3)

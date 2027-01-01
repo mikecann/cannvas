@@ -451,7 +451,7 @@ template:
               {% endfor %}
             {% endif %}
             {% for zone in zones if zone.entity in short and zone.entity in setup %}
-              {% set ns.mm = dict(ns.mm, **{zone.entity: ([short[zone.entity] - ns.rain_today, 0] | max) - credit.get(zone.entity, 0)}) %}
+              {% set ns.mm = dict(ns.mm, **{zone.entity: short[zone.entity] - ns.rain_today - credit.get(zone.entity, 0)}) %}
             {% endfor %}
             {% for day in range(0, 8) %}
               {% set at = today_at(start) + timedelta(days=day) %}
@@ -469,9 +469,12 @@ template:
                 {% set hot = high is number and high >= 36 %}
                 {# An evening run also replaces what the day has already taken. #}
                 {% set elapsed = [[(at.hour + at.minute / 60 - 6) / 12, 0] | max, 1] | min %}
-                {% for zone, mm in ns.mm.items() if mm + et * setup[zone].crop * elapsed > 2 * setup[zone].rate and
-                    (mm + et * setup[zone].crop >= setup[zone].trigger or (hot and mm + et * setup[zone].crop * elapsed >= setup[zone].trigger / 2)) %}
-                  {% set ns.next = at %}
+                {% for zone, mm in ns.mm.items() %}
+                  {% set loss = et * setup[zone].crop %}
+                  {% set dry = [mm + loss * elapsed - (rain if at.hour >= 12 else 0), 0] | max %}
+                  {% if dry > 2 * setup[zone].rate and (dry + loss * (1 - elapsed) >= setup[zone].trigger or (hot and dry >= setup[zone].trigger / 2)) %}
+                    {% set ns.next = at %}
+                  {% endif %}
                 {% endfor %}
               {% endif %}
               {% for zone, mm in ns.mm.items() %}
@@ -548,6 +551,7 @@ template:
                 'minutes': data.minutes | default(none),
                 'rainBefore': data.rain_before | default(none),
                 'rainAfter': data.rain_after | default(none),
+                'planned': data.planned | default(none),
                 'wet': data.wet | default(false) in [true, 'true', 'True'],
               } %}
               {% if old and old[-1].at == entry.at %}
@@ -868,6 +872,7 @@ script:
             event_data:
               at: "{{ started }}"
               result: watering
+              planned: "{{ planned }}"
               rain_before: "{{ past }}"
               rain_after: "{{ ahead }}"
       - repeat:
@@ -879,13 +884,21 @@ script:
                   state: "off"
               then:
                 - stop: The retic was switched off
-            # A close can land late, so leave a gap before reopening the same zone.
+            # The same zone again: make sure its last pass closed, or the WX8
+            # keeps its first timer and shuts it early. The wait is over 15
+            # seconds so Cannvas counts two runs.
             - if:
                 - condition: template
                   value_template: "{{ repeat.index > 1 and passes[repeat.index - 2].entity == repeat.item.entity }}"
               then:
+                - action: script.retic_close_all
+                - if:
+                    - condition: template
+                      value_template: "{{ not is_state(repeat.item.entity, 'closed') }}"
+                  then:
+                    - stop: The zone didn't close
                 - delay:
-                    seconds: 15
+                    seconds: 20
             - action: script.retic_run_zone
               data:
                 zone: "{{ repeat.item.entity }}"
