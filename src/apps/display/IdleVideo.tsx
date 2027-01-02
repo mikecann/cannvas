@@ -1,10 +1,11 @@
 import { CloudOff, Film, LoaderCircle } from "lucide-react";
-import { type Ref, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { type Ref, useCallback, useEffect, useEffectEvent, useImperativeHandle, useRef, useState } from "react";
 import { useBoards } from "../../data/DataProvider";
 import type { Stroke } from "../../data/types";
 import { dateKey } from "../../lib/dates";
-import { keepPlayingFirst, playlistSlot, shuffledVideos, VIDEO_OFFLINE_AFTER_ERRORS, videoRetryDelayMs } from "../../lib/videoPlaylist";
+import { VIDEO_OFFLINE_AFTER_ERRORS, videoRetryDelayMs } from "../../lib/videoPlaylist";
 import { useVideoLibrary } from "./useVideoLibrary";
+import { useVideoPlaylist } from "./useVideoPlaylist";
 import { WhiteboardSlide } from "./WhiteboardSlide";
 
 // Today's drawing shows for a while after every few clips.
@@ -34,13 +35,12 @@ type Notice = { kind: "loading" | "offline" | "empty"; title: string; detail?: s
 // grey or black screen.
 export function IdleVideo({ ref, muted, onPlayableChange }: IdleVideoProps) {
   const { videos: library, reachable, checkedAt } = useVideoLibrary();
+  const { current: place, next: nextPlace, step, markShown } = useVideoPlaylist(library);
   const { getBoard } = useBoards();
   const todayStrokes = getBoard(dateKey(new Date()));
   const hasDrawing = todayStrokes.length > 0;
   const [slide, setSlide] = useState<Slide | null>(null);
   const clipsSinceSlide = useRef(0);
-  const [playlist, setPlaylist] = useState(() => shuffledVideos(library));
-  const [index, setIndex] = useState(0);
   // How often each clip has failed. It is part of the element key, so a
   // retry fetches the file again while other clips keep their elements.
   const [retries, setRetries] = useState<Record<string, number>>({});
@@ -51,22 +51,14 @@ export function IdleVideo({ ref, muted, onPlayableChange }: IdleVideoProps) {
   const elements = useRef(new Map<string, HTMLVideoElement>());
   const failedKeys = useRef(new Set<string>());
   const startedKey = useRef<string | null>(null);
-  const seenLibrary = useRef(library);
 
   const keyFor = (url: string) => `${url}#${retries[url] ?? 0}`;
-  const current = playlist.length > 0 ? playlist[playlistSlot(index, playlist.length)] : undefined;
+  const current = place?.clip ?? undefined;
   // Load the next clip quietly underneath so the switch has no black gap.
-  const next = playlist.length > 1 ? playlist[playlistSlot(index + 1, playlist.length)] : undefined;
+  const next = nextPlace?.clip ?? undefined;
   const currentKey = current ? keyFor(current) : null;
   const currentRef = useRef(current);
   currentRef.current = current;
-
-  useEffect(() => {
-    if (seenLibrary.current === library) return;
-    seenLibrary.current = library;
-    setPlaylist(keepPlayingFirst(shuffledVideos(library), currentRef.current));
-    setIndex(0);
-  }, [library]);
 
   // play() rejecting and the error event can both report one broken load, so
   // count each element's failure once.
@@ -77,13 +69,20 @@ export function IdleVideo({ ref, muted, onPlayableChange }: IdleVideoProps) {
     setRetrying(url);
   }, []);
 
-  // Wait longer after each failure in a row before trying the next clip.
+  // Once the videos look unreachable, keep trying the same clip: moving on
+  // would use up a clip's turn in the round without anyone seeing it. The
+  // next good listing clears the count, so a broken file can't hold this up.
+  const moveOnUnlessOffline = useEffectEvent(() => {
+    if (consecutiveErrors < VIDEO_OFFLINE_AFTER_ERRORS) step(1);
+  });
+
+  // Wait longer after each failure in a row before trying again.
   useEffect(() => {
     if (!retrying) return;
     const timer = window.setTimeout(() => {
       setRetries((counts) => ({ ...counts, [retrying]: (counts[retrying] ?? 0) + 1 }));
       setRetrying(null);
-      setIndex((value) => value + 1);
+      moveOnUnlessOffline();
     }, videoRetryDelayMs(consecutiveErrors));
     return () => window.clearTimeout(timer);
   }, [consecutiveErrors, retrying]);
@@ -113,7 +112,7 @@ export function IdleVideo({ ref, muted, onPlayableChange }: IdleVideoProps) {
         if (name !== "AbortError" && name !== "NotAllowedError") failed(current, currentKey);
       });
     }
-  }, [current, currentKey, failed, index, retrying, slide]);
+  }, [current, currentKey, failed, place, retrying, slide]);
 
   // Swiping back leaves the clip that was playing as the hidden next one.
   // Stop it, so it doesn't play on unseen and starts from the top next time.
@@ -141,20 +140,22 @@ export function IdleVideo({ ref, muted, onPlayableChange }: IdleVideoProps) {
       clipsSinceSlide.current = 0;
       setSlide({ strokes: todayStrokes, thenNextClip: true });
     } else {
-      setIndex((value) => value + 1);
+      step(1);
     }
   };
 
+  const endSlide = useEffectEvent((ended: Slide) => {
+    setSlide(null);
+    if (ended.thenNextClip) step(1);
+  });
+
   useEffect(() => {
     if (!slide) return;
-    const timer = window.setTimeout(() => {
-      setSlide(null);
-      if (slide.thenNextClip) setIndex((value) => value + 1);
-    }, SLIDE_MS);
+    const timer = window.setTimeout(() => endSlide(slide), SLIDE_MS);
     return () => window.clearTimeout(timer);
   }, [slide]);
 
-  const offline = consecutiveErrors >= VIDEO_OFFLINE_AFTER_ERRORS || (reachable === false && playlist.length === 0);
+  const offline = consecutiveErrors >= VIDEO_OFFLINE_AFTER_ERRORS || (reachable === false && library.length === 0);
   const playable = Boolean(current) && !offline;
   useEffect(() => { onPlayableChange(playable); }, [onPlayableChange, playable]);
 
@@ -163,7 +164,7 @@ export function IdleVideo({ ref, muted, onPlayableChange }: IdleVideoProps) {
   // towards the next slide, only clips watched to the end do.
   useImperativeHandle(ref, () => ({
     step(direction) {
-      if (playlist.length < 2 || offline) return;
+      if (library.length < 2 || offline) return;
       if (retrying) {
         // Skip the backoff, but still give the broken clip a fresh element
         // for when it comes round again, as the retry timer would have.
@@ -172,9 +173,9 @@ export function IdleVideo({ ref, muted, onPlayableChange }: IdleVideoProps) {
       }
       const replay = slide?.thenNextClip && direction < 0;
       setSlide(null);
-      if (!replay) setIndex((value) => value + direction);
+      if (!replay) step(direction);
     },
-  }), [offline, playlist.length, retrying, slide]);
+  }), [library.length, offline, retrying, slide, step]);
 
   const latestStrokes = useRef(todayStrokes);
   latestStrokes.current = todayStrokes;
@@ -192,7 +193,7 @@ export function IdleVideo({ ref, muted, onPlayableChange }: IdleVideoProps) {
         title: "Can't reach the videos on Bruce",
         detail: "Bruce might be asleep or off the network. Cannvas will keep trying in the background.",
       }
-    : reachable === true && playlist.length === 0
+    : reachable === true && library.length === 0
       ? { kind: "empty", title: "No videos on Bruce yet", detail: "Add some to the shared folder and they'll start playing here." }
       : !hasPlayed
         ? { kind: "loading", title: "Loading the family videos…" }
@@ -215,12 +216,13 @@ export function IdleVideo({ ref, muted, onPlayableChange }: IdleVideoProps) {
         autoPlay={role === "current"}
         preload="auto"
         muted={role === "current" ? muted : true}
-        loop={role === "current" && playlist.length === 1 && !hasDrawing}
+        loop={role === "current" && library.length === 1 && !hasDrawing}
         playsInline
         onLoadedData={(event) => { event.currentTarget.dataset.ready = "true"; }}
         onPlaying={() => {
           if (currentRef.current !== url) return;
           startedKey.current = key;
+          markShown();
           setConsecutiveErrors(0);
           setHasPlayed(true);
         }}
