@@ -180,7 +180,12 @@ export function retic(): ReticStatus {
     mainsProblem: false,
     schedule: {
       nextRun: "2026-12-01T22:00:00+00:00",
-      everyDays: 2,
+      // Sunday, Wednesday and Friday evenings, for when Set days is chosen.
+      week: Array.from({ length: 7 }, (_, day) => ({
+        start: "20:00",
+        on: [2, 4, 6].includes(day),
+        zones: ZONES.map(([entityId], index) => ({ entityId, minutes: [25, 15, 15, 20, 25][index] })),
+      })),
       mode: "smart",
       level: "normal",
       start: "06:00",

@@ -337,7 +337,7 @@ class LongRunTest(unittest.TestCase):
     def test_a_stuck_valve_stops_the_run(self):
         garden = Garden()
         loop = next(step for step in PACKAGE["script"]["retic_run_schedule"]["sequence"] if "repeat" in step)["repeat"]["sequence"]
-        check, again = loop[1], loop[2]
+        check, again = loop[1], loop[2]["then"][1]
         retry, stop = check["then"][2]["repeat"], check["then"][3]
         self.assertEqual(retry["sequence"], [{"action": "script.retic_close_all"}])
         self.assertIn("stop", stop["then"][0])
@@ -376,6 +376,42 @@ class LongRunTest(unittest.TestCase):
             self.assertLessEqual(max(runs), 15)
             self.assertGreaterEqual(min(runs), min(minutes, 8))
         self.assertEqual(passes(), [])
+        # With Set days a zone finishes before the next starts.
+        garden.env.globals["states"].sensor.retic_next_run.attributes["mode"] = "days"
+        self.assertEqual(passes((BACK, 16), (FRONT, 40)), [(BACK, 8), (BACK, 8), (FRONT, 14), (FRONT, 13), (FRONT, 13)])
+
+    def test_skipping_a_part(self):
+        garden = Garden()
+        sensor = PACKAGE["template"][6]
+        run = SimpleNamespace(state="unknown", attributes=SimpleNamespace())
+        def fire(kind, **data):
+            context = dict(trigger=SimpleNamespace(id=kind, event=SimpleNamespace(data=SimpleNamespace(**data))), this=run)
+            context["current"] = garden.render_value(sensor["variables"]["current"], context)
+            values = {key: garden.render_value(value, context) for key, value in sensor["sensor"][0]["attributes"].items()}
+            run.attributes = SimpleNamespace(**values)
+            garden.env.globals["states"].sensor.retic_run = SimpleNamespace(attributes=values)
+            return values
+        steps = [dict(entity=BACK, minutes=8), dict(entity=FRONT, minutes=8), dict(entity=BACK, minutes=8)]
+        self.assertEqual(fire("skip", run="a", zone=BACK)["skipped"], [])
+        fire("progress", run="a", steps=steps, index=0)
+        loop = next(step for step in PACKAGE["script"]["retic_run_schedule"]["sequence"] if "repeat" in step)["repeat"]["sequence"]
+        wait = next(step["wait_template"] for step in PACKAGE["script"]["retic_run_zone"]["sequence"] if "wait_template" in step)
+        def waters(run_id, zone):
+            return garden.render_value(loop[2]["if"][0]["value_template"], dict(run_id=run_id, repeat=SimpleNamespace(item=SimpleNamespace(entity=zone))))
+        self.assertTrue(waters("a", BACK))
+        # A skip meant for another run does nothing.
+        self.assertEqual(fire("skip", run="b", zone=BACK)["skipped"], [])
+        self.assertEqual(fire("skip", run="a", zone=BACK)["skipped"], [BACK])
+        self.assertEqual(fire("skip", run="a", zone=BACK)["skipped"], [BACK])
+        self.assertTrue(garden.render_value(wait, dict(zone=BACK, run="a")))
+        self.assertFalse(garden.render_value(wait, dict(zone=FRONT, run="a")))
+        # By hand, or in the next run, the same zone waters in full.
+        self.assertFalse(garden.render_value(wait, dict(zone=BACK)))
+        self.assertFalse(garden.render_value(wait, dict(zone=BACK, run="b")))
+        self.assertFalse(waters("a", BACK))
+        self.assertTrue(waters("b", BACK))
+        self.assertEqual(fire("progress", run="a", steps=steps, index=1)["skipped"], [BACK])
+        self.assertEqual(fire("progress", run="b", steps=steps, index=0)["skipped"], [])
 
 
 OVERRIDES = PACKAGE["template"][5]
@@ -427,24 +463,84 @@ class OverrideTest(unittest.TestCase):
         self.change(garden, date="2026-12-17", action="set", zones=[dict(entity=FRONT, minutes=5)])
         self.assertTrue(garden.predict_next().startswith("2026-12-17"))
 
-    def test_days_mode_skip_waits_the_usual_days(self):
-        garden = Garden()
-        garden.now = garden.now.replace(hour=18)
-        garden.env.globals["states"].sensor.retic_dryness = garden.dry
-        saved = "06:00;" + FRONT + ":10;2;fixed;normal"
-        states = garden.env.globals["states"]
-        original = states
+    def use_week(self, garden, week=None, mode="days"):
+        original = garden.env.globals["states"]
+        saved = {"input_text.retic_schedule": "06:00;" + FRONT + ":10;2;" + mode + ";normal", "input_text.retic_week": week or "unknown"}
         def with_schedule(key):
-            return saved if key == "input_text.retic_schedule" else original(key)
+            return saved[key] if key in saved else original(key)
         with_schedule.valve = original.valve
         with_schedule.sensor = original.sensor
         garden.env.globals["states"] = with_schedule
-        garden.log.append(dict(at="2026-12-15T06:00:00+08:00", result="watered"))
-        self.assertTrue(garden.predict_next().startswith("2026-12-17"))
+        return saved
+
+    def test_set_days_follow_the_week(self):
+        garden = Garden()  # Tue 15 Dec, 5 pm
+        off = "-06:00/0,0,0,0,0"
+        saved = self.use_week(garden, ";".join([off, "20:30/0,10,0,0,45", off, "06:15/5,0,0,0,0", "-06:00/9,9,9,9,9", "06:00/0,0,0,0,0", off]))
+        self.assertEqual(garden.predict_next(), "2026-12-15T20:30:00+08:00")
+        # Once today's has started it doesn't run again, even with a later start.
+        garden.log.append(dict(at="2026-12-15T06:00:00+08:00", result="skipped"))
+        self.assertTrue(garden.predict_next().startswith("2026-12-15"))
+        for result in ("watering", "stopped", "watered"):
+            garden.log[-1]["result"] = result
+            self.assertEqual(garden.predict_next(), "2026-12-17T06:15:00+08:00")
+        # Friday is off and Saturday has no minutes, so after Thursday it's Tuesday.
         self.change(garden, date="2026-12-17", action="skip")
-        self.assertTrue(garden.predict_next().startswith("2026-12-19"))
-        self.change(garden, date="2026-12-16", action="set", zones=[dict(entity=FRONT, minutes=5)])
-        self.assertTrue(garden.predict_next().startswith("2026-12-16"))
+        self.assertEqual(garden.predict_next(), "2026-12-22T20:30:00+08:00")
+        # A changed day waters at that weekday's start, even one that's off.
+        self.change(garden, date="2026-12-18", action="set", zones=[dict(entity=FRONT, minutes=5)])
+        self.assertEqual(garden.predict_next(), "2026-12-18T06:00:00+08:00")
+        self.change(garden, date="2026-12-18", action="clear")
+        saved["input_text.retic_week"] = ";".join([off] * 7)
+        self.assertIsNone(garden.predict_next())
+
+    def test_an_unreadable_week_uses_the_default(self):
+        good = "20:00/25,15,15,20,25"
+        for week in (None, "", good, ";".join([good] * 8), ";".join([good] * 6 + ["20:00/25,15,15,20,46"]), ";".join([good] * 6 + ["24:00/1,1,1,1,1"]), ";".join([good] * 6 + [good + ",5"])):
+            garden = Garden()
+            self.use_week(garden, week, mode="fixed")
+            attributes = garden.render_sensor(NEXT, None, None).attributes
+            self.assertEqual(attributes["mode"], "days")
+            self.assertEqual([day["on"] for day in attributes["week"]], [False, False, True, False, True, False, True], week)
+            self.assertEqual(attributes["week"][0]["zones"][4], dict(entity=FRONT, minutes=25))
+        # The longest week fits Home Assistant's 255 characters.
+        self.assertLess(len(";".join(["-20:00/45,45,45,45,45"] * 7)), 255)
+
+    def test_set_days_water_the_days_minutes_unless_it_rains(self):
+        garden = Garden()
+        garden.now = garden.now.replace(day=16, hour=20)
+        variables = next(a["variables"] for a in WATERING["actions"] if "decision" in a.get("variables", {}))
+        week = [dict(start="20:00", on=day == 2, zones=[dict(entity=BACK, minutes=0), dict(entity=FRONT, minutes=40)]) for day in range(7)]
+        garden.env.globals["states"].sensor.retic_next_run.attributes["week"] = week
+        def decide():
+            return garden.render_value(variables["decision"], dict(mode="days", rain_today=0, rain_coming=0, today_weather=dict(et=8, max=40)))
+        self.assertEqual(decide()["plan"], [dict(entity=FRONT, minutes=40)])
+        limits = dict(past_limit=3, ahead_limit=5)
+        # How dry it is doesn't matter, even when that's out of date.
+        garden.dry.state = "unavailable"
+        for past, ahead, reason in ((0, 0, ""), (2.9, 4.9, ""), (3, 0, "last 24 hours"), (0, 5, "next 12 hours"), (None, 0, "no rain data")):
+            skip = self.watering_vars(garden, mode="days", past=past, ahead=ahead, decision=decide(), **limits)["skip"]
+            self.assertIn(reason, skip.get("reason", ""))
+            self.assertEqual(bool(reason), "reason" in skip)
+        week[2]["on"] = False
+        self.assertEqual(decide()["plan"], [])
+
+    def test_skipped_days_are_logged_at_that_days_start(self):
+        garden = Garden()
+        automation = next(a for a in PACKAGE["automation"] if a["id"] == "retic_skipped_on_cannvas")
+        attributes = garden.env.globals["states"].sensor.retic_next_run.attributes
+        attributes.update(mode="days", week=[dict(start="16:00" if day == 1 else "20:00", on=True, zones=[]) for day in range(7)])
+        garden.overrides.attributes["days"] = {"2026-12-15": "skip"}
+        trigger = automation["triggers"][0]["value_template"]
+        at = next(a["variables"]["at"] for a in automation["actions"] if "at" in a.get("variables", {}))
+        self.assertTrue(garden.render_value(trigger, {}))
+        self.assertEqual(garden.render_value(at, {}), "2026-12-15T16:00:00+08:00")
+        attributes["week"][1]["start"] = "20:00"
+        self.assertFalse(garden.render_value(trigger, {}))
+        attributes["week"][1].update(start="16:00", on=False)
+        self.assertFalse(garden.render_value(trigger, {}))
+        attributes.update(mode="smart", start="06:00")
+        self.assertTrue(garden.render_value(trigger, {}))
 
     def test_morning_waters_the_change_or_skips(self):
         garden = Garden()

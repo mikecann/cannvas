@@ -1,11 +1,24 @@
-import { ChevronLeft, ChevronRight, CircleCheck, Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudRain, CloudSun, Info, ListX, LoaderCircle, Minus, Plus, RotateCcw, Settings, Square, Sun, TriangleAlert } from "lucide-react";
+import { ChevronLeft, ChevronRight, CircleCheck, Cloud, CloudDrizzle, CloudFog, CloudLightning, CloudRain, CloudSun, Info, ListX, LoaderCircle, Minus, Plus, Settings, SkipForward, Square, Sun, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { errorText, readJsonResponse } from "../lib/http";
 import {
   buildReticChartDays,
   computeChartMaxMinutes,
   editQueue,
-  everyLabel,
+  clockLabel,
+  describeSetDay,
+  formatLongMinutes,
+  isWateringDay,
+  listRunRows,
+  perthTime,
+  sameSetDay,
+  setDayMinutes,
+  stepStartTime,
+  switchDay,
+  WEEKDAYS,
+  type ReticProgress,
+  type ReticRunRow,
+  type ReticSetDay,
   formatBarMinutes,
   formatMm,
   formatRunMinutes,
@@ -176,6 +189,15 @@ export function ReticApp() {
     });
   }
 
+  /** Moves the scheduled run on to its next part. Resolves false when that didn't work. */
+  async function skipPart(run: string, entityId: string) {
+    setError(null);
+    const sent = await post("/api/retic/skip", { run, entityId });
+    timers.current.push(...REFRESH_AFTER_MS.map((delay) => window.setTimeout(() => void refresh(), delay)));
+    await refresh();
+    return sent;
+  }
+
   async function setEnabled(enabled: boolean) {
     setError(null);
     setSwitchPending(enabled);
@@ -187,6 +209,8 @@ export function ReticApp() {
   }
 
   // Zones waiting behind the one watering.
+  // While a scheduled run waters, its own list has Stop and the chart makes way for it.
+  const runList = retic ? listRunRows(retic) : null;
   const waitingCount = running ? Math.max(queue.length - 1, 0) : queue.length;
   const runRain = retic && rain ? rainAroundRun(rain, retic.schedule?.nextRun ?? null) : null;
   const willSkip = retic ? predictedSkip(retic, runRain) != null : false;
@@ -242,6 +266,10 @@ export function ReticApp() {
             onInfo={() => setPanel("info")}
             onSettings={() => setPanel("edit")}
             onSelectDay={openDayDetail}
+            runList={runList?.rows ?? null}
+            stopping={stopping}
+            onStop={stop}
+            onSkip={skipPart}
           />
           {error && <div className="retic-alert error" role="alert">{error}</div>}
           {retic.available && (retic.zones ?? []).some(({ state }) => state == null) && (
@@ -262,12 +290,13 @@ export function ReticApp() {
                 // The script refuses to run while the retic is off or any
                 // zone's state is unknown, because that zone might be open.
                 blocked={stopping || retic.enabled !== true || (retic.zones ?? []).some(({ state }) => state == null)}
+                partMinutesLeft={runList?.rows.find(({ entityId, state: rowState }) => rowState === "now" && entityId === zone.entityId)?.minutesLeft ?? null}
                 onTap={(minutes) => changeQueue(tapEdit(queue, zone.entityId, minutes))}
               />
             ))}
           </div>
           {/* Under the zones, so it showing up never moves a button about to be tapped. */}
-          {(anyOpen || queue.length > 0 || retic.schedule?.running || stopping) && (
+          {!runList && (anyOpen || queue.length > 0 || retic.schedule?.running || stopping) && (
             <div className="retic-queue-actions">
               {waitingCount > 0 && (
                 <button className="retic-clear" onClick={() => changeQueue({ action: "clear" })} disabled={stopping}>
@@ -320,7 +349,7 @@ type ChartPager = {
   onToday: (() => void) | null;
 };
 
-function AnswerCard({ retic, rain, chartDays, pager, switchPending, onSwitch, onInfo, onSettings, onSelectDay }: {
+function AnswerCard({ retic, rain, chartDays, pager, switchPending, onSwitch, onInfo, onSettings, onSelectDay, runList, stopping, onStop, onSkip }: {
   retic: ReticStatus;
   rain: HourlyRain | null;
   chartDays: ReticChartDay[];
@@ -331,7 +360,14 @@ function AnswerCard({ retic, rain, chartDays, pager, switchPending, onSwitch, on
   onInfo: () => void;
   onSettings: () => void;
   onSelectDay: (date: string) => void;
+  /** What the scheduled run is doing, or null when there isn't one. */
+  runList: ReticRunRow[] | null;
+  stopping: boolean;
+  onStop: () => void;
+  onSkip: (run: string, entityId: string) => Promise<boolean>;
 }) {
+  const [showingWeek, setShowingWeek] = useState(false);
+  const progress = retic.schedule?.progress ?? null;
   const runRain = rain ? rainAroundRun(rain, retic.schedule?.nextRun ?? null) : null;
   const outlook: ReticOutlook = reticOutlook(retic, runRain, Date.now(), rain != null);
   return (
@@ -345,12 +381,92 @@ function AnswerCard({ retic, rain, chartDays, pager, switchPending, onSwitch, on
           </p>
         </div>
         <div className="retic-answer-controls">
-          <button className="retic-settings" onClick={onSettings} disabled={!retic.schedule || !retic.startTimes?.length} aria-label="Change the schedule"><Settings aria-hidden="true" /></button>
+          <button className="retic-settings" onClick={onSettings} disabled={!retic.schedule?.week || !retic.startTimes?.length} aria-label="Change the schedule"><Settings aria-hidden="true" /></button>
           <MasterSwitch enabled={retic.enabled ?? null} pending={switchPending} onChange={onSwitch} />
         </div>
       </div>
-      <WateringChart days={chartDays} pager={pager} onSelectDay={onSelectDay} />
+      {runList && progress && (
+        <RunList
+          // A new run or part starts with its buttons ready again.
+          key={`${progress.run} ${progress.index}`}
+          rows={runList}
+          progress={progress}
+          names={new Map((retic.zones ?? []).map(({ entityId, name }) => [entityId, name]))}
+          showingWeek={showingWeek}
+          onToggleWeek={() => setShowingWeek(!showingWeek)}
+          stopping={stopping}
+          onStop={onStop}
+          onSkip={onSkip}
+        />
+      )}
+      {(!runList || showingWeek) && <WateringChart days={chartDays} pager={pager} onSelectDay={onSelectDay} />}
     </article>
+  );
+}
+
+// Home Assistant closes the valve, checks it and opens the next within about 15 seconds.
+const SKIP_LIMIT_MS = 30_000;
+
+/** The scheduled run, part by part: what's done, on now and next, with a way to move on or stop. */
+function RunList({ rows, progress, names, showingWeek, onToggleWeek, stopping, onStop, onSkip }: {
+  rows: ReticRunRow[];
+  progress: ReticProgress;
+  names: Map<string, string>;
+  showingWeek: boolean;
+  onToggleWeek: () => void;
+  stopping: boolean;
+  onStop: () => void;
+  onSkip: (run: string, entityId: string) => Promise<boolean>;
+}) {
+  // Until the next part starts, which remounts this, or it's clear it hasn't worked.
+  const [asked, setAsked] = useState(false);
+  const current = rows.find(({ state }) => state === "now");
+  const skipping = asked || (current != null && progress.skipped.includes(current.entityId));
+
+  useEffect(() => {
+    if (!asked) return;
+    const timer = window.setTimeout(() => setAsked(false), SKIP_LIMIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [asked]);
+
+  async function skip() {
+    if (!current) return;
+    setAsked(true);
+    if (!await onSkip(progress.run, current.entityId)) setAsked(false);
+  }
+
+  function describeRow({ state, minutesLeft, startsAt }: ReticRunRow): string {
+    switch (state) {
+      case "done": return "Done";
+      case "skipped": return "Skipped";
+      case "now": return skipping ? "Moving on…" : minutesLeftLabel(minutesLeft);
+      case "next": return startsAt == null ? "Later" : `About ${clockLabel(startsAt)}`;
+    }
+  }
+
+  return (
+    <div className="retic-run-list">
+      <ol aria-label="This watering">
+        {rows.map((row, index) => (
+          <li key={index} className={row.state} aria-current={row.state === "now" ? "step" : undefined}>
+            <i className="retic-swatch" style={{ background: getZoneColor(row.entityId) }} aria-hidden="true" />
+            <strong>{names.get(row.entityId) ?? row.entityId}{row.turn && <small>turn {row.turn.number} of {row.turn.of}</small>}</strong>
+            <span>{describeRow(row)}</span>
+          </li>
+        ))}
+      </ol>
+      <div className="retic-run-actions">
+        <button className="retic-clear" onClick={() => void skip()} disabled={skipping || stopping}>
+          {skipping ? <LoaderCircle className="spin" aria-hidden="true" /> : <SkipForward aria-hidden="true" />}
+          Skip this part
+        </button>
+        <button className="retic-stop" onClick={onStop} disabled={stopping}>
+          {stopping ? <LoaderCircle className="spin" aria-hidden="true" /> : <Square aria-hidden="true" />}
+          {stopping ? "Stopping…" : "Stop watering"}
+        </button>
+      </div>
+      <button className="retic-run-week" onClick={onToggleWeek} aria-expanded={showingWeek}>{showingWeek ? "Hide the week" : "Show the week"}</button>
+    </div>
   );
 }
 
@@ -892,14 +1008,15 @@ function PlanDialog({ retic, date, refresh, onClose }: {
   const dirty = editing && planDraftChanged(draft, planned);
   const busy = saving != null;
   const total = draft.reduce((sum, { minutes }) => sum + minutes, 0);
-  const dayPart = getDayPart(retic.schedule?.start);
+  const dayPart = getDayPart(planned ? perthTime(Date.parse(planned.at)) : retic.schedule?.start);
+  const isAuto = retic.schedule?.mode !== "days";
   const title = planDayLabel(date, planned?.at ?? null, retic.schedule?.start ?? null);
   const status = override === "skip"
     ? "Skipped from Cannvas"
     : override === "custom"
       ? `Changed on Cannvas · ${formatRunMinutes(planned?.totalMinutes ?? 0)}`
       : plannedZones.length
-        ? `Planned by Auto · ~${formatRunMinutes(planned?.totalMinutes ?? 0)}`
+        ? `${isAuto ? "Planned by Auto · ~" : "On the schedule · "}${formatRunMinutes(planned?.totalMinutes ?? 0)}`
         : "Nothing planned";
   // Leaving is safe while nothing's changed; otherwise only Cancel, Done or a save closes it.
   const canDismiss = !busy && !dirty;
@@ -959,7 +1076,7 @@ function PlanDialog({ retic, date, refresh, onClose }: {
         <p className="retic-plan-why">{planWhy(retic, date)}</p>
         {!editing ? (
           <>
-            <p className="retic-day-empty">{override === "skip" ? `This ${dayPart} won't water. Auto plans the ${dayPart}s after it as usual.` : planned?.reason ? capitaliseText(planned.reason) : `Auto doesn't expect the garden to need water this ${dayPart}.`}</p>
+            <p className="retic-day-empty">{override === "skip" ? `This ${dayPart} won't water. ${isAuto ? `Auto plans the ${dayPart}s after it as usual.` : "The days after it water as usual."}` : planned?.reason ? capitaliseText(planned.reason) : isAuto ? `Auto doesn't expect the garden to need water this ${dayPart}.` : "This day is switched off."}</p>
             <button className="button secondary retic-plan-water" onClick={() => { setDraft(planDraft(retic, planned, true)); setEditing(true); }} disabled={busy}>Water this {dayPart}</button>
           </>
         ) : (
@@ -971,7 +1088,7 @@ function PlanDialog({ retic, date, refresh, onClose }: {
                 <div key={entityId} className={`retic-plan-zone${minutes ? "" : " left-out"}`}>
                   <div className="retic-edit-zone-text">
                     <h3>{name}</h3>
-                    <small>{autoMinutes ? `Auto ${autoMinutes}${autoMinutes >= MAX_PLAN_MINUTES ? " (most)" : ""}` : `Auto: not this ${dayPart}`}</small>
+                    <small>{autoMinutes ? `${isAuto ? "Auto" : "Usually"} ${autoMinutes}${autoMinutes >= MAX_PLAN_MINUTES ? " (most)" : ""}` : `${isAuto ? "Auto" : "Usually"}: not this ${dayPart}`}</small>
                   </div>
                   <div className="car-stepper">
                     <button aria-label={`Less for ${name}`} disabled={busy || minutes <= 0} onClick={() => setMinutes(entityId, -1)}><Minus /></button>
@@ -988,7 +1105,7 @@ function PlanDialog({ retic, date, refresh, onClose }: {
           {override ? (
             <button className="button secondary" onClick={() => void send("clear")} disabled={busy}>
               {saving === "clear" && <LoaderCircle className="spin" aria-hidden="true" />}
-              Back to Auto
+              {isAuto ? "Back to Auto" : "Back to usual"}
             </button>
           ) : plannedZones.length > 0 && (
             <button className="button secondary" onClick={() => void send("skip")} disabled={busy}>
@@ -1002,7 +1119,7 @@ function PlanDialog({ retic, date, refresh, onClose }: {
             {saving === "save" ? "Saving…" : dirty ? "Save" : "Done"}
           </button>
         </div>
-        {editing && <p className="retic-plan-note">Changes count for this {dayPart} only. Auto plans the rest.</p>}
+        {editing && <p className="retic-plan-note">Changes count for this {dayPart} only. {isAuto ? "Auto plans the rest." : "To change every week, use the schedule settings."}</p>}
       </section>
     </div>
   );
@@ -1046,7 +1163,7 @@ function MarkPaths({ kind }: { kind: RunMark }) {
   }
 }
 
-function ZoneRow({ zone, retic, queue, running, starting, blocked, onTap }: {
+function ZoneRow({ zone, retic, queue, running, starting, blocked, partMinutesLeft, onTap }: {
   zone: ReticZone;
   retic: ReticStatus;
   queue: ReticQueueItem[];
@@ -1054,6 +1171,8 @@ function ZoneRow({ zone, retic, queue, running, starting, blocked, onTap }: {
   running: boolean;
   starting: boolean;
   blocked: boolean;
+  /** Minutes left in a scheduled run's part, which can be longer than the controller's 15. */
+  partMinutesLeft: number | null;
   onTap: (minutes: number) => void;
 }) {
   const unavailable = zone.state == null;
@@ -1063,7 +1182,7 @@ function ZoneRow({ zone, retic, queue, running, starting, blocked, onTap }: {
   const status = unavailable
     ? "Unavailable"
     : starting ? "Starting…"
-    : zone.open ? minutesLeftLabel(zoneMinutesLeft(retic, zone))
+    : zone.open ? minutesLeftLabel(partMinutesLeft ?? zoneMinutesLeft(retic, zone))
     : null;
 
   return (
@@ -1135,25 +1254,27 @@ function ScheduleInfo({ retic, rain, refresh, startEditing, onClose }: {
       <section className={`dialog-card retic-info-card${editing ? " editing" : ""}`} role="dialog" aria-modal="true" aria-labelledby="retic-info-title" onPointerDown={(event) => event.stopPropagation()}>
         {editing ? <ScheduleEditor retic={retic} refresh={refresh} onDone={startEditing ? onClose : () => setEditing(false)} /> : (
           <>
-            <h2 id="retic-info-title">{schedule ? scheduleLabel(schedule.everyDays, schedule.start, schedule.mode) : "No schedule"}</h2>
-            {schedule?.mode === "fixed" ? (
-              <p>
-                September to May: {order.map(({ entityId, minutes }, index) => `${index === 0 ? "" : "then "}${(names.get(entityId) ?? entityId).toLowerCase()} for ${minutes ?? "?"} min`).join(", ")}.
-                {order.length > 0 && ` ${totalMinutes(order)} min in all.`} It skips when {schedule.skipPastMm ?? 3} mm or more fell in the 24 hours before,
-                {" "}{schedule.skipForecastMm ?? 5} mm or more is forecast for the 12 hours after, or the rain sensor is wet.
-              </p>
-            ) : schedule?.mode === "days" ? (
-              <p>
-                September to May, each zone gets what rain and evaporation (heat, wind and sun) say it&apos;s short, up to {MAX_PLAN_MINUTES} min.
-                It skips when {schedule.skipForecastMm ?? 5} mm or more is forecast for the 12 hours after, or the rain sensor is wet.
-              </p>
+            <h2 id="retic-info-title">{schedule ? scheduleLabel(schedule) : "No schedule"}</h2>
+            {schedule?.mode === "days" ? (
+              <>
+                {(schedule.week ?? []).map((day, index) => isWateringDay(day) && (
+                  <p key={WEEKDAYS[index]} className="retic-info-day">
+                    <strong>{WEEKDAYS[index]}, {startLabel(day.start)}:</strong>{" "}
+                    {day.zones.filter(({ minutes }) => minutes > 0).map(({ entityId, minutes }) => `${(names.get(entityId) ?? entityId).toLowerCase()} ${minutes} min`).join(", ")}.
+                  </p>
+                ))}
+                <p>
+                  September to May. It skips a day when {schedule.skipPastMm ?? 3} mm or more of rain fell in the 24 hours before,
+                  {" "}{schedule.skipForecastMm ?? 5} mm or more is forecast for the 12 hours after, or the rain sensor is wet.
+                </p>
+              </>
             ) : (
               <p>
                 September to May, on Sunday, Wednesday and Friday {getDayPart(schedule?.start)}s, it works out how dry each zone is from rain and
                 evaporation (heat, wind and sun), and waters the ones that need it. It leaves zones the coming rain will see to, and skips when the rain sensor is wet.
               </p>
             )}
-            {schedule?.mode !== "fixed" && (retic.dryness ?? []).length > 0 && (
+            {schedule?.mode !== "days" && (retic.dryness ?? []).length > 0 && (
               <p>
                 <strong>Right now:</strong>{" "}
                 {(retic.dryness ?? []).filter(({ entityId }) => order.some((zone) => zone.entityId === entityId)).map(({ entityId, minutes }) => `${(names.get(entityId) ?? entityId).toLowerCase()} ${minutes < 3 ? "is fine" : `needs ${Math.min(minutes, MAX_PLAN_MINUTES)} min`}`).join(", ")}.
@@ -1167,7 +1288,7 @@ function ScheduleInfo({ retic, rain, refresh, startEditing, onClose }: {
             </dl>
             {schedule?.lastResult && <p><strong>Last time:</strong> {schedule.lastResult}</p>}
             <div className="retic-info-actions">
-              <button className="button secondary" onClick={() => setEditing(true)} disabled={!schedule || !retic.startTimes?.length}>Change schedule</button>
+              <button className="button secondary" onClick={() => setEditing(true)} disabled={!schedule?.week || !retic.startTimes?.length}>Change schedule</button>
               <button className="button primary" onClick={onClose}>Got it</button>
             </div>
           </>
@@ -1177,18 +1298,17 @@ function ScheduleInfo({ retic, rain, refresh, startEditing, onClose }: {
   );
 }
 
-const MODES: [ReticMode, string][] = [["smart", "Auto"], ["days", "Set days"], ["fixed", "Manual"]];
+const MODES: [ReticMode, string][] = [["smart", "Auto"], ["days", "Set days"]];
 const MODE_HINTS: Record<ReticMode, string> = {
-  smart: "Waters when the garden needs it.",
-  days: "Waters every few days, as much as each zone needs.",
-  fixed: "Waters every few days for the minutes you pick.",
+  smart: "Picks the days and minutes from the weather.",
+  days: "Waters the days you choose, and skips one by itself when it rains.",
 };
 const LEVELS: [ReticLevel, string][] = [["greener", "Greener"], ["normal", "Normal"], ["saver", "Saver"]];
 
 // Home Assistant saves at once, but the schedule only shows once the next poll reads it back.
 const SAVE_LIMIT_MS = 10_000;
 
-/** The schedule's start time and zones, picked the same way as the queue: tap zones in the order to water them. */
+/** Auto's start, level and zones, or the seven Set days, each of which opens to its own start time and minutes. */
 function ScheduleEditor({ retic, refresh, onDone }: { retic: ReticStatus; refresh: () => Promise<void>; onDone: () => void }) {
   const saved = scheduleDraft(retic.schedule);
   const [draft, setDraft] = useState<ReticScheduleDraft>(saved);
@@ -1196,8 +1316,9 @@ function ScheduleEditor({ retic, refresh, onDone }: { retic: ReticStatus; refres
   const [saving, setSaving] = useState<ReticScheduleDraft | null>(null);
   const [error, setError] = useState<string | null>(null);
   const times = retic.startTimes ?? [];
+  // The day of the week opened to change it, Monday 0.
+  const [openDay, setOpenDay] = useState<number | null>(null);
   const at = times.indexOf(draft.start);
-  const minutes = totalMinutes(draft.zones);
   const busy = saving != null;
   const dryness = new Map((retic.dryness ?? []).map((zone) => [zone.entityId, zone]));
 
@@ -1231,13 +1352,16 @@ function ScheduleEditor({ retic, refresh, onDone }: { retic: ReticStatus; refres
     }
   }
 
-  // A start the page doesn't offer (set some other way) snaps to the nearest one it does.
-  function step(by: number) {
-    const minutesOf = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
-    const nearest = times.reduce((best, time, index) => (Math.abs(minutesOf(time) - minutesOf(draft.start)) < Math.abs(minutesOf(times[best]) - minutesOf(draft.start)) ? index : best), 0);
-    const next = at >= 0 ? times[Math.min(Math.max(at + by, 0), times.length - 1)] : times[nearest];
-    if (next) setDraft({ ...draft, start: next });
+  function changeDay(index: number, day: ReticSetDay) {
+    setDraft({ ...draft, week: draft.week.map((current, position) => (position === index ? day : current)) });
   }
+
+  if (openDay != null && draft.week[openDay]) {
+    return <SetDayEditor retic={retic} week={draft.week} index={openDay} onChange={changeDay} onDone={() => setOpenDay(null)} />;
+  }
+
+  const isAuto = draft.mode === "smart";
+  const canSave = isAuto ? draft.zones.length > 0 && at >= 0 : draft.week.some(isWateringDay);
 
   return (
     <>
@@ -1248,114 +1372,156 @@ function ScheduleEditor({ retic, refresh, onDone }: { retic: ReticStatus; refres
         ))}
       </div>
       <p className="retic-edit-hint">{MODE_HINTS[draft.mode]}</p>
-      <div className="retic-edit-start">
-        <span>Starts</span>
-        <div className="car-stepper">
-          <button aria-label="Earlier" disabled={busy || at === 0} onClick={() => step(-1)}><Minus /></button>
-          <strong>{startLabel(draft.start)}</strong>
-          <button aria-label="Later" disabled={busy || at === times.length - 1} onClick={() => step(1)}><Plus /></button>
-        </div>
-      </div>
-      {draft.mode !== "smart" && (
-        <div className="retic-edit-start">
-          <span>Waters</span>
-          <div className="car-stepper">
-            <button aria-label="More often" disabled={busy || draft.everyDays <= 1} onClick={() => setDraft({ ...draft, everyDays: draft.everyDays - 1 })}><Minus /></button>
-            <strong>{everyLabel(draft.everyDays).toLowerCase()}</strong>
-            <button aria-label="Less often" disabled={busy || draft.everyDays >= 7} onClick={() => setDraft({ ...draft, everyDays: draft.everyDays + 1 })}><Plus /></button>
-          </div>
+      {!isAuto && (
+        <div className="retic-week">
+          {draft.week.map((day, index) => (
+            <div key={WEEKDAYS[index]} className={`retic-week-day${isWateringDay(day) ? "" : " left-out"}`}>
+              <button className="retic-week-open" disabled={busy} onClick={() => setOpenDay(index)} aria-label={`Change ${WEEKDAYS[index]}: ${describeSetDay(day)}`}>
+                <span>
+                  <strong>{WEEKDAYS[index]}</strong>
+                  <small>{describeSetDay(day)}</small>
+                </span>
+                <ChevronRight aria-hidden="true" />
+              </button>
+              <ZoneSwitch on={isWateringDay(day)} label={`Water on ${WEEKDAYS[index]}`} disabled={busy} onChange={(on) => changeDay(index, switchDay(day, on))} />
+            </div>
+          ))}
         </div>
       )}
-      {draft.mode !== "fixed" && (
-        <div className="retic-edit-start">
-          <span>Level</span>
-          <div className="retic-edit-choice" role="radiogroup" aria-label="Level">
-            {LEVELS.map(([value, label]) => (
-              <button key={value} role="radio" aria-checked={draft.level === value} className={draft.level === value ? "on" : ""} disabled={busy} onClick={() => setDraft({ ...draft, level: value })}>{label}</button>
-            ))}
+      {isAuto && (
+        <>
+          <StartStepper times={times} start={draft.start} disabled={busy} onChange={(start) => setDraft({ ...draft, start })} />
+          <div className="retic-edit-start">
+            <span>Level</span>
+            <div className="retic-edit-choice" role="radiogroup" aria-label="Level">
+              {LEVELS.map(([value, label]) => (
+                <button key={value} role="radio" aria-checked={draft.level === value} className={draft.level === value ? "on" : ""} disabled={busy} onClick={() => setDraft({ ...draft, level: value })}>{label}</button>
+              ))}
+            </div>
           </div>
-        </div>
-      )}
-      {draft.mode === "fixed" && <p className="retic-edit-hint">Tap zones in the order to water them.</p>}
-      <div className="retic-edit-zones">
-        {(retic.zones ?? []).map((zone) => {
-          const place = draft.zones.findIndex(({ entityId }) => entityId === zone.entityId);
-          if (draft.mode !== "fixed") {
-            const dry = dryness.get(zone.entityId);
-            const on = place >= 0;
-            return (
-              <div key={zone.entityId} className={`retic-edit-zone${on ? "" : " left-out"}`}>
-                <div className="retic-edit-zone-text">
-                  <h3>{zone.name}</h3>
-                  {dry && <small>{dry.minutes < 3 ? "Fine right now" : `${dry.shortMm.toFixed(0)} mm dry, needs ${Math.min(dry.minutes, MAX_PLAN_MINUTES)} min`}</small>}
+          <div className="retic-edit-zones">
+            {(retic.zones ?? []).map((zone) => {
+              const dry = dryness.get(zone.entityId);
+              const on = draft.zones.some(({ entityId }) => entityId === zone.entityId);
+              return (
+                <div key={zone.entityId} className={`retic-edit-zone${on ? "" : " left-out"}`}>
+                  <div className="retic-edit-zone-text">
+                    <h3>{zone.name}</h3>
+                    {dry && <small>{dry.minutes < 3 ? "Fine right now" : `${dry.shortMm.toFixed(0)} mm dry, needs ${Math.min(dry.minutes, MAX_PLAN_MINUTES)} min`}</small>}
+                  </div>
+                  <ZoneSwitch
+                    on={on}
+                    label={`Water ${zone.name}`}
+                    disabled={busy}
+                    onChange={() => setDraft({
+                      ...draft,
+                      zones: on
+                        ? draft.zones.filter(({ entityId }) => entityId !== zone.entityId)
+                        : [...draft.zones, { entityId: zone.entityId, minutes: saved.zones.find(({ entityId }) => entityId === zone.entityId)?.minutes ?? 15 }],
+                    })}
+                  />
                 </div>
-                <button
-                  className="retic-zone-switch"
-                  role="switch"
-                  aria-checked={on}
-                  aria-label={`Water ${zone.name}`}
-                  disabled={busy}
-                  onClick={() => setDraft({
-                    ...draft,
-                    zones: on
-                      ? draft.zones.filter(({ entityId }) => entityId !== zone.entityId)
-                      : [...draft.zones, { entityId: zone.entityId, minutes: saved.zones.find(({ entityId }) => entityId === zone.entityId)?.minutes ?? 15 }],
-                  })}
-                >
-                  <span />
-                </button>
-              </div>
-            );
-          }
+              );
+            })}
+          </div>
+        </>
+      )}
+      {!canSave && <p className="retic-edit-summary">{!isAuto ? "Turn on at least one day" : draft.zones.length === 0 ? "Turn on at least one zone" : "Choose a start time"}</p>}
+      {error && <p className="retic-edit-error" role="alert">{error}</p>}
+      <div className="retic-info-actions">
+        <button className="button secondary" onClick={onDone} disabled={busy}>Cancel</button>
+        <button className="button primary" onClick={() => void save()} disabled={busy || !canSave || sameSchedule(draft, saved)}>
+          {busy && <LoaderCircle className="spin" aria-hidden="true" />}
+          {busy ? "Saving…" : "Save"}
+        </button>
+      </div>
+    </>
+  );
+}
+
+function ZoneSwitch({ on, label, disabled, onChange }: { on: boolean; label: string; disabled: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <button className="retic-zone-switch" role="switch" aria-checked={on} aria-label={label} disabled={disabled} onClick={() => onChange(!on)}>
+      <span />
+    </button>
+  );
+}
+
+function StartStepper({ times, start, disabled, onChange }: { times: string[]; start: string; disabled: boolean; onChange: (start: string) => void }) {
+  return (
+    <div className="retic-edit-start">
+      <span>Starts</span>
+      <div className="car-stepper">
+        <button aria-label="Earlier" disabled={disabled || start === times[0]} onClick={() => onChange(stepStartTime(times, start, -1))}><Minus /></button>
+        <strong>{startLabel(start)}</strong>
+        <button aria-label="Later" disabled={disabled || start === times.at(-1)} onClick={() => onChange(stepStartTime(times, start, 1))}><Plus /></button>
+      </div>
+    </div>
+  );
+}
+
+// Minutes go in fives here. The plan for one coming day goes in ones.
+const DAY_MINUTES_STEP = 5;
+
+/** One day of Set days: when it starts, each part's minutes, and copying it to other days. Saved with the rest of the week. */
+function SetDayEditor({ retic, week, index, onChange, onDone }: {
+  retic: ReticStatus;
+  week: ReticSetDay[];
+  index: number;
+  onChange: (index: number, day: ReticSetDay) => void;
+  onDone: () => void;
+}) {
+  const day = week[index];
+  const names = new Map((retic.zones ?? []).map(({ entityId, name }) => [entityId, name]));
+  const total = totalMinutes(day.zones);
+  const waters = isWateringDay(day);
+
+  function step(entityId: string, minutes: number, by: number) {
+    // From 12, up goes to 15 and down to 10.
+    const next = by > 0 ? Math.floor(minutes / DAY_MINUTES_STEP) + 1 : Math.ceil(minutes / DAY_MINUTES_STEP) - 1;
+    onChange(index, setDayMinutes(day, entityId, next * DAY_MINUTES_STEP));
+  }
+
+  return (
+    <>
+      <button className="retic-week-back" onClick={onDone}><ChevronLeft aria-hidden="true" />All days</button>
+      <div className="retic-day-title">
+        <h2 id="retic-info-title">{WEEKDAYS[index]}</h2>
+        <ZoneSwitch on={waters} label={`Water on ${WEEKDAYS[index]}`} disabled={false} onChange={(on) => onChange(index, switchDay(day, on))} />
+      </div>
+      <StartStepper times={retic.startTimes ?? []} start={day.start} disabled={false} onChange={(start) => onChange(index, { ...day, start })} />
+      <div className="retic-edit-zones">
+        {day.zones.map(({ entityId, minutes }) => {
+          const name = names.get(entityId) ?? entityId;
           return (
-            <div key={zone.entityId} className={`retic-edit-zone${place < 0 ? " left-out" : ""}`}>
-              <div className="retic-edit-zone-text">
-                <h3>{zone.name}</h3>
-              </div>
-              <div className="retic-zone-actions">
-                {(retic.runMinutes ?? []).map((value) => {
-                  const picked = place >= 0 && draft.zones[place].minutes === value;
-                  return (
-                    <button
-                      key={value}
-                      className={`retic-run${picked ? " picked" : ""}`}
-                      disabled={busy}
-                      onClick={() => setDraft({ ...draft, zones: editQueue(draft.zones, tapEdit(draft.zones, zone.entityId, value), false) })}
-                      aria-label={picked
-                        ? `${zone.name} for ${value} minutes, number ${place + 1} in the schedule. Tap to leave it out.`
-                        : `${zone.name} for ${value} minutes`}
-                    >
-                      <strong>{value}</strong>
-                      <small>min</small>
-                      {picked && <span className="retic-run-place" aria-hidden="true">{place + 1}</span>}
-                    </button>
-                  );
-                })}
+            <div key={entityId} className={`retic-edit-zone${minutes && day.on ? "" : " left-out"}`}>
+              <i className="retic-swatch" style={{ background: getZoneColor(entityId) }} aria-hidden="true" />
+              <div className="retic-edit-zone-text"><h3>{name}</h3></div>
+              <div className="car-stepper">
+                <button aria-label={`Less for ${name}`} disabled={minutes <= 0} onClick={() => step(entityId, minutes, -1)}><Minus /></button>
+                <strong aria-label={`${name}: ${minutes} minutes`}>{minutes ? `${minutes} min` : "Off"}</strong>
+                <button aria-label={`More for ${name}`} disabled={minutes >= MAX_PLAN_MINUTES} onClick={() => step(entityId, minutes, 1)}><Plus /></button>
               </div>
             </div>
           );
         })}
       </div>
-      {draft.mode === "fixed" ? (
-        <p className="retic-edit-summary">
-          {draft.zones.length === 0
-            ? "Pick at least one zone"
-            : `${draft.zones.length} ${draft.zones.length === 1 ? "zone" : "zones"}, ${minutes} min, done about ${startLabel(draft.start, minutes)}`}
-          {draft.zones.length > 0 && (
-            <button className="retic-edit-reset" onClick={() => setDraft({ ...draft, zones: [] })} disabled={busy}>
-              <RotateCcw aria-hidden="true" />
-              Start again
-            </button>
-          )}
-        </p>
-      ) : draft.zones.length === 0 && <p className="retic-edit-summary">Turn on at least one zone</p>}
-      {error && <p className="retic-edit-error" role="alert">{error}</p>}
+      <p className="retic-edit-summary">{waters ? `Waters for ${formatLongMinutes(total)}, done about ${startLabel(day.start, total)}` : `No watering on ${WEEKDAYS[index]}`}</p>
+      <div className="retic-day-copy" role="group" aria-label={`Use ${WEEKDAYS[index]}'s watering on`}>
+        <span>Use the same on</span>
+        <div>
+          {week.map((other, position) => {
+            const same = position !== index && sameSetDay(day, other);
+            return (
+              <button key={WEEKDAYS[position]} className={same ? "on" : ""} disabled={position === index || same || !waters} onClick={() => onChange(position, day)} aria-label={same ? `${WEEKDAYS[position]} is the same` : WEEKDAYS[position]}>
+                {WEEKDAYS[position].slice(0, 3)}
+              </button>
+            );
+          })}
+        </div>
+      </div>
       <div className="retic-info-actions">
-        <button className="button secondary" onClick={onDone} disabled={busy}>Cancel</button>
-        <button className="button primary" onClick={() => void save()} disabled={busy || draft.zones.length === 0 || at < 0 || sameSchedule(draft, saved)}>
-          {busy && <LoaderCircle className="spin" aria-hidden="true" />}
-          {busy ? "Saving…" : "Save"}
-        </button>
+        <button className="button primary" onClick={onDone}>Done</button>
       </div>
     </>
   );

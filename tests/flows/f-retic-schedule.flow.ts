@@ -25,13 +25,11 @@ flow("F", "Changing the retic schedule, with stray touches", async ({ page, step
 
   await starts.getByRole("button", { name: "Later" }).click();
   await starts.getByRole("button", { name: "Later" }).click();
-  await editor.getByRole("radio", { name: "Manual" }).click();
-  await editor.getByRole("button", { name: "Start again" }).click();
-  await editor.getByRole("button", { name: "Front grass for 10 minutes" }).click();
-  await editor.getByRole("button", { name: "Back grass right for 15 minutes" }).click();
-  await step("F-03-edited", "A new schedule", "Manual at 6:30 am: the front grass for 10 minutes, then the back grass for 15.", async () => {
+  await editor.getByRole("radio", { name: "Greener" }).click();
+  await editor.getByRole("switch", { name: "Water Back flower beds" }).click();
+  await step("F-03-edited", "A new schedule", "Auto at 6:30 am on Greener, leaving out the flower beds.", async () => {
     await expect(starts).toContainText("6:30 am");
-    await expect(editor.getByText(/^2 zones, 25 min, done about 6:55 am/)).toBeVisible();
+    await expect(editor.getByRole("switch", { name: "Water Back flower beds" })).toHaveAttribute("aria-checked", "false");
     await expect(editor.getByRole("button", { name: "Save" })).toBeEnabled();
   });
 
@@ -40,7 +38,7 @@ flow("F", "Changing the retic schedule, with stray touches", async ({ page, step
   await step("F-04-stray-touch", "A stray touch keeps the edits", "Someone brushes the screen outside the dialog. The editor stays open with every change.", async () => {
     await expect(editor).toBeVisible();
     await expect(starts).toContainText("6:30 am");
-    await expect(editor.getByText(/^2 zones, 25 min/)).toBeVisible();
+    await expect(editor.getByRole("radio", { name: "Greener" })).toHaveAttribute("aria-checked", "true");
   });
 
   const saving = house.hold("/api/retic/schedule");
@@ -52,29 +50,29 @@ flow("F", "Changing the retic schedule, with stray touches", async ({ page, step
     await expect(editor.getByRole("button", { name: "Cancel" })).toBeDisabled();
     await expect(editor.getByRole("radio", { name: "Auto" })).toBeDisabled();
     await expect(starts.getByRole("button", { name: "Later" })).toBeDisabled();
-    await expect(editor.getByRole("button", { name: /^Front grass for 10 minutes/ })).toBeDisabled();
+    await expect(editor.getByRole("switch", { name: "Water Front grass" })).toBeDisabled();
   });
 
   saving.release();
   await step("F-06-saved", "Saved", "Home Assistant has the new schedule, so the editor closes by itself.", async () => {
     await expect(editor).toBeHidden();
-    expect(house.sent("/api/retic/schedule")).toEqual([{
+    expect(house.sent("/api/retic/schedule")).toMatchObject([{
       start: "06:30",
-      everyDays: 2,
-      mode: "fixed",
-      level: "normal",
+      mode: "smart",
+      level: "greener",
       zones: [
-        { entityId: "valve.retic_front_grass", minutes: 10 },
         { entityId: "valve.retic_back_grass_right", minutes: 15 },
+        { entityId: "valve.retic_back_grass_left", minutes: 15 },
+        { entityId: "valve.retic_front_garden_beds", minutes: 10 },
+        { entityId: "valve.retic_front_grass", minutes: 15 },
       ],
     }]);
   });
 
   await page.getByRole("button", { name: "How the schedule works" }).click();
-  const info = page.getByRole("dialog", { name: "Every 2 days at 6:30 am" });
+  const info = page.getByRole("dialog", { name: "When needed, at 6:30 am" });
   await step("F-07-how-it-works", "How the schedule works", "The schedule's own explanation now reads from the new settings.", async () => {
-    await expect(info).toContainText("then back grass right for 15 min");
-    await expect(info).toContainText("25 min in all.");
+    await expect(info).toContainText("on Sunday, Wednesday and Friday mornings");
   });
 
   // Just reading, so a touch outside does close it.
@@ -89,7 +87,7 @@ flow("F", "Changing the retic schedule, with stray touches", async ({ page, step
     await expect(daySheet).toBeVisible();
     await expect(daySheet).toContainText("50 min total · ~6.5 mm");
     await expect(daySheet.locator(".retic-day-track .retic-day-seg")).toHaveCount(5);
-    await expect(daySheet.locator(".retic-day-times")).toContainText("40 min scheduled");
+    await expect(daySheet.locator(".retic-day-times")).toContainText("40 min auto run");
     await expect(daySheet.locator(".retic-day-times")).toContainText("6:40 am");
     const rows = daySheet.locator(".retic-day-row");
     await expect(rows).toHaveCount(6);
@@ -154,13 +152,13 @@ flow("F", "Changing the retic schedule, with stray touches", async ({ page, step
     await expect(plan).toBeHidden();
     expect(house.sent("/api/retic/plan")).toEqual([{
       date: "2026-12-02",
-      // In the schedule's order (front grass first since F-06), then the zones it leaves out.
+      // In the schedule's order, then the zones it leaves out.
       zones: [
-        { entityId: "valve.retic_front_grass", minutes: 10 },
         { entityId: "valve.retic_back_grass_right", minutes: 15 },
         { entityId: "valve.retic_back_grass_left", minutes: 9 },
-        { entityId: "valve.retic_back_flower_beds", minutes: 10 },
         { entityId: "valve.retic_front_garden_beds", minutes: 9 },
+        { entityId: "valve.retic_front_grass", minutes: 10 },
+        { entityId: "valve.retic_back_flower_beds", minutes: 10 },
       ],
     }]);
     await expect(page.locator(".retic-chart .plan-tag")).toHaveText("changed");
