@@ -45,6 +45,8 @@ flow("J", "Asking Cannvas something, and putting the reply away", async ({ page,
 
   await voice.state("listening");
   await voice.state("thinking", "show me the calendar");
+  // Seconds apart on the wall. Sent together, React can draw only the last one and the card never opens.
+  await expect(card).toContainText("Thinking…");
   await voice.openApp("calendar");
   await voice.state("idle", "show me the calendar", "Here's the calendar.");
   await step("J-06-opened-by-voice", "Opening an app by voice", "\"Show me the calendar\" opens the calendar.", async () => {

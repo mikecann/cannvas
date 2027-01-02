@@ -741,16 +741,18 @@ RETIC_ZONES = (
 )
 RETIC_ZONE_IDS = {entity for _, entity, _ in RETIC_ZONES}
 RETIC_RUN_MINUTES = (5, 10, 15)
-# The schedule, set from the Retic page as
-# "06:00;valve.retic_x:15,valve.retic_y:10;2;smart;normal": the start time,
-# the zones in order (with their minutes, used by Manual), how many days
-# apart (Set days and Manual), the mode and how green to keep things (Auto
-# and Set days). Home Assistant falls back to its own defaults for anything
-# it can't read.
+# The mode and Auto's settings, set from the Retic page as
+# "06:00;valve.retic_x:15,valve.retic_y:10;2;smart;normal": Auto's start
+# time, its zones in order, the mode and how green to keep things. The
+# minutes and the number before the mode are left from older modes. Home
+# Assistant falls back to its own defaults for anything it can't read.
 RETIC_SCHEDULE_SETTING = "input_text.retic_schedule"
-RETIC_EVERY_DAYS = range(1, 8)
-# smart is "Auto", days is "Set days", fixed is "Manual".
-RETIC_MODES = ("smart", "days", "fixed")
+# Set days: seven days, Monday first, each a start time and the minutes for
+# RETIC_ZONES in order, like "20:00/25,15,15,20,25". A leading "-" is a day
+# switched off, which keeps its time and minutes.
+RETIC_WEEK_SETTING = "input_text.retic_week"
+# smart is "Auto", days is "Set days".
+RETIC_MODES = ("smart", "days")
 RETIC_LEVELS = ("greener", "normal", "saver")
 # How many mm of water each zone is short, from rain and evaporation, kept by
 # the Home Assistant package for automatic amounts.
@@ -784,6 +786,9 @@ RETIC_LAST_RESULT = "input_text.retic_last_result"
 # The last 40 scheduled runs, kept by the Home Assistant package on this
 # sensor's `log` attribute, for the history graph.
 RETIC_HISTORY = "sensor.retic_history"
+# The scheduled run under way: its steps, which one is on, and zones skipped.
+RETIC_RUN_STEPS = "sensor.retic_run"
+RETIC_SKIP_EVENT = "/api/events/retic_skip_part"
 RETIC_RESULTS = {"watering", "watered", "stopped", "skipped"}
 RETIC_SENSORS = {
     "rain": "binary_sensor.retic_rain_sensor",
@@ -843,6 +848,39 @@ def retic_schedule_zones(zones: Any) -> list[dict[str, Any]]:
     ]
 
 
+def parse_retic_week(week: Any) -> list[dict[str, Any]] | None:
+    """The seven Set days, Monday first, from sensor.retic_next_run. None unless every day reads properly."""
+    if not isinstance(week, list) or len(week) != 7:
+        return None
+    days = []
+    for day in week:
+        if not isinstance(day, dict) or not isinstance(day.get("on"), bool) or not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(day.get("start"))):
+            return None
+        zones = {zone["entityId"]: int(zone["minutes"] or 0) for zone in retic_schedule_zones(day.get("zones"))}
+        days.append({
+            "start": day["start"],
+            "on": day["on"],
+            "zones": [{"entityId": entity_id, "minutes": min(max(zones.get(entity_id, 0), 0), RETIC_MAX_MINUTES)} for _, entity_id, _ in RETIC_ZONES],
+        })
+    return days
+
+
+def parse_retic_progress(state: dict[str, Any]) -> dict[str, Any] | None:
+    """The scheduled run's steps in order, which one it's up to, and the zones skipped."""
+    attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
+    run, index = attributes.get("run"), attributes.get("index")
+    steps = retic_schedule_zones(attributes.get("steps"))
+    if not isinstance(run, str) or not run or type(index) is not int or not 0 <= index < len(steps):
+        return None
+    skipped = attributes.get("skipped")
+    return {
+        "run": run,
+        "steps": [{"entityId": step["entityId"], "minutes": int(step["minutes"] or 0)} for step in steps],
+        "index": index,
+        "skipped": [entity_id for entity_id in skipped if entity_id in RETIC_ZONE_IDS] if isinstance(skipped, list) else [],
+    }
+
+
 def retic_dryness(state: dict[str, Any]) -> list[dict[str, Any]]:
     """Each zone's mm short, and the minutes that would put it back, rounded up."""
     attributes = state.get("attributes") if isinstance(state.get("attributes"), dict) else {}
@@ -892,7 +930,7 @@ def retic_status(config: dict[str, str], now: datetime | None = None, pending: t
 
     next_run = by_id.get(RETIC_NEXT_RUN) or {}
     schedule_attributes = next_run.get("attributes") if isinstance(next_run.get("attributes"), dict) else {}
-    every = number(schedule_attributes.get("every"))
+    schedule_running = known_state(by_id.get(RETIC_SCHEDULE_SCRIPT) or {}) == "on"
     mode = schedule_attributes.get("mode")
     dryness_attributes = (by_id.get(RETIC_DRYNESS) or {}).get("attributes")
     level = dryness_attributes.get("level") if isinstance(dryness_attributes, dict) else None
@@ -914,15 +952,17 @@ def retic_status(config: dict[str, str], now: datetime | None = None, pending: t
         "mainsProblem": on_off(sensors["mainsProblem"]),
         "schedule": {
             "nextRun": known_state(next_run),
-            "everyDays": int(every) if every is not None and every in RETIC_EVERY_DAYS else None,
             "mode": mode if mode in RETIC_MODES else None,
             "level": level if level in RETIC_LEVELS else "normal",
+            "week": parse_retic_week(schedule_attributes.get("week")),
             "start": schedule_attributes.get("start") if isinstance(schedule_attributes.get("start"), str) else None,
             "skipPastMm": number(schedule_attributes.get("skip_past_mm")),
             "skipForecastMm": number(schedule_attributes.get("skip_forecast_mm")),
             # The zones a scheduled run waters, in order, for "zone 2 of 5" and its finish time.
             "zones": retic_schedule_zones(schedule_attributes.get("zones")),
-            "running": known_state(by_id.get(RETIC_SCHEDULE_SCRIPT) or {}) == "on",
+            "running": schedule_running,
+            # Only while it runs: the sensor keeps the last run's steps afterwards.
+            "progress": parse_retic_progress(by_id.get(RETIC_RUN_STEPS) or {}) if schedule_running else None,
             "lastResult": known_state(by_id.get(RETIC_LAST_RESULT) or {}),
             "rainLast24h": number(known_state(sensors["rainLast24h"])),
             "rainNext12h": number(known_state(sensors["rainNext12h"])),
@@ -934,7 +974,7 @@ def retic_status(config: dict[str, str], now: datetime | None = None, pending: t
     }
 
 
-# What Auto (or the other modes) is expected to do on each of the next few
+# What Auto (or Set days) is expected to do on each of the next few
 # mornings, for the watering chart's planned bars. Home Assistant decides for
 # real on the morning; this follows the same rules as retic.yaml's
 # sensor.retic_next_run and its scheduled-watering decision, but carries each
@@ -1120,8 +1160,7 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
         start_hour, start_minute = 6, 0
     mode = schedule.get("mode") if schedule.get("mode") in RETIC_MODES else "smart"
     auto_weekdays = get_retic_auto_weekdays(schedule)
-    every_number = number(schedule.get("every"))
-    every = int(every_number) if every_number is not None and every_number in RETIC_EVERY_DAYS else 2
+    set_week = parse_retic_week(schedule.get("week"))
     zones = [
         (zone["entity"], int(number(zone.get("minutes")) or RETIC_RUN_MINUTES[-1]))
         for zone in schedule.get("zones") or []
@@ -1149,7 +1188,7 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
     # Each zone's mm short, as sensor.retic_next_run counts it.
     mm: dict[str, float] = {}
     zone_setup: dict[str, dict[str, float]] = {}
-    for entity_id, _ in zones:
+    for _, entity_id, _ in RETIC_ZONES if mode == "days" else [(None, entity_id, None) for entity_id, _ in zones]:
         settings = setup.get(entity_id) if isinstance(setup.get(entity_id), dict) else {}
         crop, rate, trigger = (number(settings.get(key)) for key in ("crop", "rate", "trigger"))
         zone_short = number(short.get(entity_id))
@@ -1158,20 +1197,12 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
         zone_setup[entity_id] = {"crop": crop, "rate": rate, "trigger": trigger}
         mm[entity_id] = zone_short - rain_today - (number(credit.get(entity_id)) or 0.0)
 
-    next_state = known_state(by_id.get(RETIC_NEXT_RUN) or {})
-    next_day = None
-    if next_state is not None:
-        try:
-            next_day = parse_time(next_state).astimezone(SOLAR_ZONE).date()
-        except ValueError:
-            next_day = None
-
     plan = []
-    # Set days and Manual count from the last run; a changed morning that
-    # waters becomes the new last run.
-    anchor = next_day
     for offset in range(0, RETIC_PLAN_DAYS + 1):
         day = today + timedelta(days=offset)
+        set_day = set_week[day.weekday()] if mode == "days" and set_week else None
+        if set_day is not None:
+            start_hour, start_minute = (int(part) for part in set_day["start"].split(":"))
         at = datetime(day.year, day.month, day.day, start_hour, start_minute, tzinfo=SOLAR_ZONE)
         row = weather.get(day.isoformat()) or {}
         et = row.get("et") if row.get("et") is not None else mean_et
@@ -1198,21 +1229,16 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
             reason = "the retic is switched off"
         elif day.month in RETIC_OFF_MONTHS:
             reason = "off for winter"
-        elif mode != "smart":
-            if anchor is None:
-                reason = "nothing scheduled"
-            elif day < anchor or (day - anchor).days % every:
-                reason = f"every {every} days"
+        elif mode == "days":
+            minutes_set = [dict(zone) for zone in set_day["zones"] if zone["minutes"]] if set_day is not None else []
+            if set_day is None:
+                reason = "Home Assistant hasn't sent the week yet"
+            elif not set_day["on"] or not minutes_set:
+                reason = f"{RETIC_WEEKDAY_NAMES[day.weekday()]} is switched off"
+            elif run_days and day in run_days:
+                reason = "already watered"
             else:
-                for entity_id, most in zones:
-                    if mode == "fixed":
-                        chosen.append({"entityId": entity_id, "minutes": most})
-                    elif entity_id in zone_setup:
-                        minutes = min(math.ceil(round(mm_at_start[entity_id] / zone_setup[entity_id]["rate"], 2)), RETIC_MAX_MINUTES)
-                        if minutes >= 3:
-                            chosen.append({"entityId": entity_id, "minutes": minutes})
-                if not chosen:
-                    reason = "nothing's dry enough to need it"
+                chosen = minutes_set
         elif run_days is None:
             reason = "waiting for the watering history"
         else:
@@ -1250,12 +1276,13 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
         auto_zones = chosen
         override = None
         changed = overrides.get(day.isoformat()) if upcoming and enabled is not False else None
+        # A day waters once, even if its start moved after the run.
+        if run_days and day in run_days:
+            changed = None
         if changed == "skip":
             chosen, reason, override = [], RETIC_SKIPPED_HERE, "skip"
         elif changed:
             chosen, reason, override = [dict(zone) for zone in changed], None, "custom"
-            if mode != "smart":
-                anchor = day
         if chosen:
             run_days = [*(run_days or []), day]
             for item in chosen:
@@ -1735,16 +1762,38 @@ def retic_schedule_setting(body: dict[str, Any]) -> str:
         if any(item.startswith(f"{entity_id}:") for item in items):
             raise ValueError("Each zone can only be in the schedule once")
         items.append(f"{entity_id}:{minutes}")
-    every = body.get("everyDays")
-    if type(every) is not int or every not in RETIC_EVERY_DAYS:
-        raise ValueError("Choose every 1 to 7 days")
     mode = body.get("mode")
     if mode not in RETIC_MODES:
-        raise ValueError("Choose Auto, Set days or Manual")
+        raise ValueError("Choose Auto or Set days")
     level = body.get("level")
     if level not in RETIC_LEVELS:
         raise ValueError("Choose greener, normal or saver")
-    return f"{start};{','.join(items)};{every};{mode};{level}"
+    return f"{start};{','.join(items)};2;{mode};{level}"
+
+
+def format_retic_week_setting(week: Any) -> str:
+    """The input_text value for the seven Set days sent from the Retic page, checked."""
+    if not isinstance(week, list) or len(week) != 7:
+        raise ValueError("Send all seven days, Monday first")
+    days = []
+    for day in week:
+        if not isinstance(day, dict) or type(day.get("on")) is not bool or not isinstance(day.get("zones"), list):
+            raise ValueError("Each day needs a start time, zones and whether it's on")
+        if day.get("start") not in RETIC_START_TIMES:
+            raise ValueError("Choose start times between 4 and 8 am, or 6 and 9 pm")
+        minutes_by_zone: dict[str, int] = {}
+        for zone in day["zones"]:
+            if not isinstance(zone, dict):
+                raise ValueError("Expected each zone to have an entityId and minutes")
+            entity_id = retic_zone(zone)
+            minutes = zone.get("minutes")
+            if type(minutes) is not int or not 0 <= minutes <= RETIC_MAX_MINUTES:
+                raise ValueError(f"Minutes must be whole numbers from 0 to {RETIC_MAX_MINUTES}")
+            if entity_id in minutes_by_zone:
+                raise ValueError("Each zone can only be in a day once")
+            minutes_by_zone[entity_id] = minutes
+        days.append(f"{'' if day['on'] else '-'}{day['start']}/{','.join(str(minutes_by_zone.get(entity_id, 0)) for _, entity_id, _ in RETIC_ZONES)}")
+    return ";".join(days)
 
 
 def retic_zone(body: dict[str, Any]) -> str:
@@ -2686,20 +2735,54 @@ class CannvasHandler(SimpleHTTPRequestHandler):
             home_assistant_request(config, "/api/services/script/turn_off", {"entity_id": [RETIC_QUEUE_RUNNER, RETIC_SCHEDULE_SCRIPT, RETIC_SCRIPT]})
             # Closes every open zone, retrying in Home Assistant until they all
             # report closed: the WX8 ignores a close just after a zone opens.
-            home_assistant_request(config, "/api/services/script/turn_on", {"entity_id": RETIC_CLOSE_ALL})
+            # It then watches for a zone told to open just before the Stop.
+            home_assistant_request(config, "/api/services/script/turn_on", {"entity_id": RETIC_CLOSE_ALL, "variables": {"watch": True}})
             invalidate_retic_runs_cache()
             self.send_json(200, {"ok": True})
         except Exception as error:
             self.home_assistant_error(error)
 
-    def post_retic_schedule(self) -> None:
-        """Saves the schedule's start time and zones. Home Assistant runs it."""
+    def post_retic_skip(self) -> None:
+        """Moves a scheduled run on from the zone it's watering to the next one."""
         config = load_config()
         if not config:
             self.send_json(409, {"error": "Home Assistant is not connected"})
             return
         try:
-            value = retic_schedule_setting(self.read_json())
+            body = self.read_json()
+            entity_id = retic_zone(body)
+            progress = retic_status(config)["schedule"]["progress"]
+            index = body.get("index")
+            if type(index) is not int or index < 0:
+                raise ValueError("Expected the step to skip")
+            # The page can be a few seconds behind, so never skip what came
+            # next, which can be a later turn of the same zone. A turn that
+            # followed straight on is still the same part.
+            if progress is None or progress["run"] != body.get("run") or index > progress["index"] or any(
+                step["entityId"] != entity_id for step in progress["steps"][index:progress["index"] + 1]
+            ):
+                self.send_json(409, {"error": "That part has already finished"})
+                return
+            home_assistant_request(config, RETIC_SKIP_EVENT, {"run": progress["run"], "zone": entity_id, "index": progress["index"]})
+            invalidate_retic_runs_cache()
+            self.send_json(202, {"ok": True})
+        except ValueError as error:
+            self.send_json(400, {"error": str(error)})
+        except Exception as error:
+            self.home_assistant_error(error)
+
+    def post_retic_schedule(self) -> None:
+        """Saves the mode, Auto's settings and the seven Set days. Home Assistant runs them."""
+        config = load_config()
+        if not config:
+            self.send_json(409, {"error": "Home Assistant is not connected"})
+            return
+        try:
+            body = self.read_json()
+            value = retic_schedule_setting(body)
+            # The week first, so Set days never turns on with the old one.
+            week = format_retic_week_setting(body.get("week"))
+            home_assistant_request(config, "/api/services/input_text/set_value", {"entity_id": RETIC_WEEK_SETTING, "value": week})
             home_assistant_request(config, "/api/services/input_text/set_value", {"entity_id": RETIC_SCHEDULE_SETTING, "value": value})
             self.send_json(200, {"ok": True})
         except ValueError as error:
@@ -3180,6 +3263,7 @@ class CannvasHandler(SimpleHTTPRequestHandler):
         "/api/retic/queue": post_retic_queue,
         "/api/retic/enabled": post_retic_enabled,
         "/api/retic/schedule": post_retic_schedule,
+        "/api/retic/skip": post_retic_skip,
         "/api/retic/plan": post_retic_plan,
         "/api/car/mode": post_car_mode,
         "/api/lights/power": post_lights_power,

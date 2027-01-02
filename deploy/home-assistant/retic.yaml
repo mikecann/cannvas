@@ -39,6 +39,13 @@ input_text:
   retic_schedule:
     name: Retic schedule
     max: 255
+  # Set days: the seven days, Monday first, set from Cannvas. Each is a start
+  # time and the minutes for the five zones in order, like
+  # "20:00/25,15,15,20,25". A leading "-" is a day switched off, which keeps
+  # its time and minutes. Unreadable falls back to default_week below.
+  retic_week:
+    name: Retic week
+    max: 255
 
 # Weather from Open-Meteo, which needs no key: hourly rain from a day ago to a
 # day and a half ahead, and each day's rain and evaporation (FAO ET0) for the
@@ -316,31 +323,39 @@ template:
       - trigger: state
         entity_id:
           - input_text.retic_schedule
+          - input_text.retic_week
           - sensor.retic_history
           - sensor.retic_dryness
           - sensor.retic_overrides
-    # The schedule, from 1 September to 31 May, in one of three modes:
+    # The schedule, from 1 September to 31 May, in one of two modes:
     #   smart: "Auto" on the wall. On its days it waters if a zone is dry
     #     enough to need it (see sensor.retic_dryness), with as much as it's
     #     short. This sensor predicts which morning that will be.
-    #   days: "Set days". Every few days, each zone gets what it's short.
-    #   fixed: "Manual". Every few days, each zone gets its set minutes.
-    # The start time, the zones (in order, with their minutes for Manual),
-    # how many days apart, the mode and the level (greener, normal, saver)
-    # come from input_text.retic_schedule, which Cannvas sets, like
-    # "06:00;valve.retic_back_grass_right:15,...;2;smart;normal".
+    #   days: "Set days". Each day of the week has its own start time and
+    #     minutes for each zone, from input_text.retic_week.
+    # The mode, and Auto's start time, zones in order and level (greener,
+    # normal, saver) come from input_text.retic_schedule, which Cannvas sets,
+    # like "06:00;valve.retic_back_grass_right:15,...;2;smart;normal". The
+    # minutes and the number before the mode are left from older modes.
     variables:
       off_months: [6, 7, 8]
       default_start: "06:00"
       default_zones: "valve.retic_back_grass_right:15,valve.retic_back_grass_left:15,valve.retic_back_flower_beds:10,valve.retic_front_garden_beds:10,valve.retic_front_grass:15"
-      default_every: 2
+      # About what each zone loses in a summer week, over three evenings.
+      default_week: "-20:00/25,15,15,20,25;-20:00/25,15,15,20,25;20:00/25,15,15,20,25;-20:00/25,15,15,20,25;20:00/25,15,15,20,25;-20:00/25,15,15,20,25;20:00/25,15,15,20,25"
+      # The order of the minutes in each day of the week.
+      week_zones:
+        - valve.retic_back_grass_right
+        - valve.retic_back_grass_left
+        - valve.retic_back_flower_beds
+        - valve.retic_front_garden_beds
+        - valve.retic_front_grass
       saved: "{{ states('input_text.retic_schedule') }}"
       parts: "{{ saved.split(';') if ';' in saved else [] }}"
       start: >-
         {% set text = parts[0] if parts | length > 0 else '' %}
         {{ text if text is match('([01][0-9]|2[0-3]):[0-5][0-9]$') else default_start }}
-      # Each zone once, 1 to 15 minutes (the WX8's own limit for a manual run).
-      # Only Manual uses these minutes. Auto and Set days work out their own.
+      # Each zone once. Auto works out its own minutes.
       zones: >-
         {% set text = parts[1] if parts | length > 1 else '' %}
         {% set items = text.split(',') | select('match', 'valve\\.retic_[a-z0-9_]+:([1-9]|1[0-5])$') | list %}
@@ -353,13 +368,26 @@ template:
           {% endif %}
         {% endfor %}
         {{ ns.out }}
-      every: >-
-        {% set text = parts[2] if parts | length > 2 else '' %}
-        {{ text | int if text is match('[1-7]$') else default_every }}
-      # "auto" was Set days before Auto came along.
+      # "auto" and "fixed" were earlier versions of Set days.
       mode: >-
         {% set text = parts[3] if parts | length > 3 else '' %}
-        {{ {'smart': 'smart', 'days': 'days', 'auto': 'days', 'fixed': 'fixed'}.get(text, 'smart') }}
+        {{ {'smart': 'smart', 'days': 'days', 'auto': 'days', 'fixed': 'days'}.get(text, 'smart') }}
+      # Seven days, Monday first, each {start, on, zones: [{entity, minutes}]}.
+      week: >-
+        {% set day_text = '-?([01][0-9]|2[0-3]):[0-5][0-9]/([0-9]|[1-3][0-9]|4[0-5])(,([0-9]|[1-3][0-9]|4[0-5])){4}$' %}
+        {% set saved_days = states('input_text.retic_week').split(';') %}
+        {% set readable = saved_days | length == 7 and saved_days | select('match', day_text) | list | length == 7 %}
+        {% set ns = namespace(out=[]) %}
+        {% for text in (saved_days if readable else default_week.split(';')) %}
+          {% set bits = text.split('/') %}
+          {% set minutes = bits[1].split(',') %}
+          {% set day = namespace(zones=[]) %}
+          {% for entity in week_zones %}
+            {% set day.zones = day.zones + [{'entity': entity, 'minutes': minutes[loop.index0] | int}] %}
+          {% endfor %}
+          {% set ns.out = ns.out + [{'start': bits[0][-5:], 'on': not bits[0].startswith('-'), 'zones': day.zones}] %}
+        {% endfor %}
+        {{ ns.out }}
       # The mornings Auto may water, Monday being 0: Wednesday and Sunday are
       # the house's roster days, and Friday splits the longer gap. Cannvas
       # reads them from sensor.retic_next_run.
@@ -399,6 +427,16 @@ template:
       overrides: >-
         {% set days = state_attr('sensor.retic_overrides', 'days') %}
         {{ days if days is mapping else {} }}
+      # Dates a run has started on, even one cut short. None of them waters
+      # again on schedule, whatever the mode or a later start time says.
+      ran_dates: &retic_ran_dates >-
+        {% set log = state_attr('sensor.retic_history', 'log') %}
+        {% set ns = namespace(ran=[]) %}
+        {% for entry in (log if log is not string and log is iterable and log is not mapping else []) if entry.result | default('') != 'skipped' %}
+          {% set at = as_datetime(entry.at | default(''), none) %}
+          {% if at is not none %}{% set ns.ran = ns.ran + [as_local(at).date().isoformat()] %}{% endif %}
+        {% endfor %}
+        {{ ns.ran }}
       # Skip when the grass is likely wet already, or about to be.
       skip_past_mm: 3
       skip_forecast_mm: 5
@@ -407,10 +445,9 @@ template:
         unique_id: retic_next_run
         device_class: timestamp
         icon: mdi:calendar-clock
-        # Set days and Manual: the last run that watered (or was stopped after
-        # 5 minutes or more), or was skipped for rain, sets the next one
-        # `every` days later. A run skipped for any other reason (no rain
-        # data, switched off) tries again the next day.
+        # Set days: the next day that's switched on, at its own start time. A
+        # day whose run has already started doesn't run again, even if its
+        # start time is moved later.
         #
         # Auto: the first morning in the next week when a zone is forecast to
         # reach its trigger, counting how dry it is now (less the rain since
@@ -461,7 +498,7 @@ template:
               {% set rain = daily.precipitation_sum[i] if i >= 0 and daily.precipitation_sum[i] is number else 0 %}
               {% set rain = [rain - ns.rain_today, 0] | max if day == 0 else rain %}
               {% set changed = overrides.get(date) %}
-              {% if ns.next is none and at + timedelta(minutes=5) > now() and changed is not none and changed is not string %}
+              {% if ns.next is none and at + timedelta(minutes=5) > now() and changed is not none and changed is not string and date not in ran_dates %}
                 {% set ns.next = at %}
               {% endif %}
               {% if ns.next is none and date >= auto_from and at.weekday() in auto_weekdays and at + timedelta(minutes=5) > now() and at.month not in off_months and changed != 'skip' %}
@@ -487,23 +524,19 @@ template:
           {% endif %}
           {{ ns.next.isoformat() if ns.next else none }}
           {% else %}
-          {% set log = state_attr('sensor.retic_history', 'log') %}
-          {% set entries = log if log is not string and log is iterable else [] %}
-          {% set done = entries | selectattr('result', 'eq', 'watered') | list
-             + entries | selectattr('result', 'eq', 'stopped') | selectattr('minutes', 'number') | selectattr('minutes', 'ge', 5) | list
-             + entries | selectattr('result', 'eq', 'skipped') | selectattr('wet', 'defined') | selectattr('wet') | list %}
-          {% set last = done | map(attribute='at') | map('as_datetime', none) | reject('none') | map('as_local') | max if done else none %}
-          {% set ns = namespace(next=none, last=last) %}
-          {% for day in range(0, 120) %}
-            {% set at = today_at(start) + timedelta(days=day) %}
-            {% set changed = overrides.get(at.date().isoformat()) %}
+          {% set ns = namespace(next=none) %}
+          {% for offset in range(0, 120) %}
+            {% set date = now().date() + timedelta(days=offset) %}
+            {% set day = week[date.weekday()] %}
+            {% set at = today_at(day.start) + timedelta(days=offset) %}
+            {% set changed = overrides.get(date.isoformat()) %}
             {% if ns.next is none and at + timedelta(minutes=5) > now() %}
-              {% if changed is not none and changed is not string %}
+              {% if date.isoformat() in ran_dates %}
+              {% elif changed is not none and changed is not string %}
                 {% set ns.next = at %}
-              {% elif at.month not in off_months and (ns.last is none or (at.date() - ns.last.date()).days >= every) %}
-                {# A morning skipped on Cannvas counts like one skipped for
-                   rain: the next is the usual number of days after it. #}
-                {% if changed == 'skip' %}{% set ns.last = at %}{% else %}{% set ns.next = at %}{% endif %}
+              {% elif changed != 'skip' and date.month not in off_months
+                      and day.on and day.zones | map(attribute='minutes') | sum > 0 %}
+                {% set ns.next = at %}
               {% endif %}
             {% endif %}
           {% endfor %}
@@ -512,7 +545,7 @@ template:
         attributes:
           start: "{{ start }}"
           zones: "{{ zones }}"
-          every: "{{ every }}"
+          week: "{{ week }}"
           mode: "{{ mode }}"
           auto_weekdays: "{{ auto_weekdays }}"
           skip_past_mm: "{{ skip_past_mm }}"
@@ -581,7 +614,9 @@ template:
     variables:
       days: >
         {% set today = now().date().isoformat() %}
-        {% set old = this.attributes.days if this is defined and this.attributes is defined and this.attributes.days is mapping else {} %}
+        {# `this` isn't there in a block's variables, only in its sensors. #}
+        {% set old = state_attr('sensor.retic_overrides', 'days') %}
+        {% set old = old if old is mapping else {} %}
         {% set ns = namespace(out={}) %}
         {% set data = trigger.event.data if trigger.id == 'change' else {} %}
         {% set date = data.date | default('') | string %}
@@ -613,6 +648,45 @@ template:
         attributes:
           days: "{{ days }}"
 
+  # The scheduled run under way, for Cannvas's list of what's done, on now and
+  # next. retic_run_schedule fires retic_run_progress as each step starts.
+  # Cannvas fires retic_skip_part with {run, zone, index} to move on from a zone,
+  # which retic_run_zone and the schedule's loop act on. It keeps the last
+  # run's steps afterwards, so only read it while the schedule script is on.
+  - triggers:
+      - trigger: event
+        event_type: retic_run_progress
+        id: progress
+      - trigger: event
+        event_type: retic_skip_part
+        id: skip
+    variables:
+      current: >-
+        {% set data = trigger.event.data %}
+        {# `this` isn't there in a block's variables, only in its sensors. #}
+        {% set old = states.sensor.retic_run.attributes if states.sensor.retic_run is defined and states.sensor.retic_run is not none else {} %}
+        {% set skipped = old.skipped if old.skipped is defined and old.skipped is not string and old.skipped is iterable else [] %}
+        {% if trigger.id == 'progress' %}
+          {{ {'run': data.run, 'steps': data.steps, 'index': data.index | int(0), 'skipped': skipped if old.run is defined and old.run == data.run else []} }}
+        {% else %}
+          {# The run can move on while the skip is on its way. Only act on it if
+             it's still on the same zone without another having watered between. #}
+          {% set from = data.index | int(-1) %}
+          {% set same = old.run is defined and old.run == data.run and 0 <= from <= old.index and data.zone not in skipped
+                        and old.steps[from:old.index + 1] | rejectattr('entity', 'eq', data.zone) | list | length == 0 %}
+          {{ {'run': old.run | default(''), 'steps': old.steps | default([]), 'index': old.index | default(0), 'skipped': skipped + ([data.zone] if same else [])} }}
+        {% endif %}
+    sensor:
+      - name: Retic run
+        unique_id: retic_run_steps
+        icon: mdi:format-list-checks
+        state: "{{ current.index + 1 }}"
+        attributes:
+          run: "{{ current.run }}"
+          steps: "{{ current.steps }}"
+          index: "{{ current.index }}"
+          skipped: "{{ current.skipped }}"
+
 script:
   retic_run_zone:
     alias: Retic run zone
@@ -639,6 +713,9 @@ script:
             min: 1
             max: 15
             unit_of_measurement: min
+      run:
+        name: Run
+        description: The scheduled run this is part of, so it can be skipped. Leave out otherwise.
     sequence:
       - variables:
           run_minutes: "{{ [[minutes | int(0), 1] | max, 15] | min }}"
@@ -674,6 +751,9 @@ script:
       - repeat:
           sequence:
             - action: valve.open_valve
+              # An error here mustn't end a scheduled run, or leave out the
+              # close below: the controller may have opened it anyway.
+              continue_on_error: true
               target:
                 entity_id: "{{ zone }}"
             - delay:
@@ -689,6 +769,7 @@ script:
             value_template: "{{ not is_state(zone, 'open') }}"
         then:
           - action: valve.close_valve
+            continue_on_error: true
             target:
               entity_id: "{{ zone }}"
           # Give a late open time to show, then close until it sticks.
@@ -701,8 +782,12 @@ script:
           entity_id: input_datetime.retic_run_ends
         data:
           timestamp: "{{ ends }}"
-      - delay:
+      # Runs out the time, or ends early when a scheduled run is told to skip
+      # this zone (see sensor.retic_run).
+      - wait_template: "{{ run is defined and run == state_attr('sensor.retic_run', 'run') and zone in (state_attr('sensor.retic_run', 'skipped') or []) }}"
+        timeout:
           seconds: "{{ [ends - now().timestamp(), 0] | max }}"
+        continue_on_timeout: true
       # A Wi-Fi error here mustn't end a scheduled run before its own retries.
       - action: valve.close_valve
         continue_on_error: true
@@ -831,8 +916,10 @@ script:
           plan: "{{ zones if zones is defined and zones is not string and zones is iterable else (state_attr('sensor.retic_next_run', 'zones') or []) }}"
           planned: "{{ plan | map(attribute='minutes') | map('int', 0) | sum }}"
           # The WX8 stops a zone after 15 minutes, so a longer one is split
-          # into even passes. Every zone has its first pass before any has its
-          # second, which gives the water time to soak in.
+          # into even passes. With Auto every zone has its first pass before
+          # any has its second, which gives the water time to soak in. With
+          # Set days each zone finishes before the next starts, because a zone
+          # coming back on later in the evening was confusing (1 Jan 2027).
           passes: >-
             {% set ns = namespace(out=[]) %}
             {% for turn in range(0, 3) %}
@@ -844,9 +931,19 @@ script:
                 {% endif %}
               {% endfor %}
             {% endfor %}
+            {% if state_attr('sensor.retic_next_run', 'mode') == 'days' %}
+              {% set by_zone = namespace(out=[]) %}
+              {% for zone in plan %}
+                {% set by_zone.out = by_zone.out + (ns.out | selectattr('entity', 'eq', zone.entity) | list) %}
+              {% endfor %}
+              {% set ns.out = by_zone.out %}
+            {% endif %}
             {{ ns.out }}
           logged: "{{ started is defined and started is string and started != '' }}"
+          run_id: "{{ started if logged else now().isoformat() }}"
           auto_run: "{{ logged and state_attr('sensor.retic_next_run', 'mode') == 'smart' }}"
+          # Minutes that should have watered but didn't.
+          missed: 0
       # A manual add can arrive while Auto is deciding. Never clear its
       # queue, even in the gap between the first add and the runner starting.
       - condition: template
@@ -866,6 +963,11 @@ script:
           - action: script.turn_off
             target:
               entity_id: script.retic_run_queue
+      # A Stop just before this keeps watching for a late open, which mustn't
+      # close this run's zones.
+      - action: script.turn_off
+        target:
+          entity_id: script.retic_close_all
       # Logged here rather than by the caller, so a call turned away because a
       # run is already going doesn't leave a "watering" entry nothing finishes.
       # Logged as watering first, so a run cut short by a restart still shows.
@@ -926,17 +1028,47 @@ script:
                       value_template: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('state', 'eq', 'closed') | list | length > 0 }}"
                   then:
                     - stop: A zone didn't close
-            # The same zone again: wait over 15 seconds, so Cannvas counts two runs.
+            # A zone skipped on Cannvas misses the rest of its passes too.
             - if:
                 - condition: template
-                  value_template: "{{ repeat.index > 1 and passes[repeat.index - 2].entity == repeat.item.entity }}"
+                  value_template: &retic_not_skipped >-
+                    {{ state_attr('sensor.retic_run', 'run') != run_id
+                       or repeat.item.entity not in (state_attr('sensor.retic_run', 'skipped') or []) }}
               then:
-                - delay:
-                    seconds: 20
-            - action: script.retic_run_zone
-              data:
-                zone: "{{ repeat.item.entity }}"
-                minutes: "{{ repeat.item.minutes }}"
+                - event: retic_run_progress
+                  event_data:
+                    run: "{{ run_id }}"
+                    steps: "{{ passes }}"
+                    index: "{{ repeat.index - 1 }}"
+                # The same zone again: wait over 15 seconds, so Cannvas counts two runs.
+                - if:
+                    - condition: template
+                      value_template: "{{ repeat.index > 1 and passes[repeat.index - 2].entity == repeat.item.entity }}"
+                  then:
+                    - delay:
+                        seconds: 20
+                # It can be skipped during that wait.
+                - if:
+                    - condition: template
+                      value_template: *retic_not_skipped
+                  then:
+                    - variables:
+                        opened: "{{ now().timestamp() }}"
+                    - action: script.retic_run_zone
+                      data:
+                        zone: "{{ repeat.item.entity }}"
+                        minutes: "{{ repeat.item.minutes }}"
+                        run: "{{ run_id }}"
+                    # retic_run_zone quietly gives up on a zone it can't read or
+                    # open, which comes back early without anyone skipping it.
+                    - if:
+                        - condition: template
+                          value_template: *retic_not_skipped
+                        - condition: template
+                          value_template: "{{ now().timestamp() - opened < repeat.item.minutes * 60 - 5 }}"
+                      then:
+                        - variables:
+                            missed: "{{ missed + repeat.item.minutes }}"
       # Nothing follows the last pass to catch a close that didn't take.
       - delay:
           seconds: 3
@@ -953,9 +1085,8 @@ script:
         then:
           - variables:
               minutes: "{{ [((now() - as_datetime(started)).total_seconds() / 60) | round(0) | int, 0] | max }}"
-              # retic_run_zone quietly gives up on a zone it can't read, so a run
-              # that ended well short of its planned time didn't water everything.
-              complete: "{{ minutes >= planned - 2 }}"
+              # Parts skipped on Cannvas don't count against it.
+              complete: "{{ missed <= 2 }}"
           # The log first: it's what Retic schedule stopped checks, so a run
           # cut off between these two steps is still recorded right.
           - event: retic_schedule_result
@@ -978,8 +1109,14 @@ script:
       up after about 30 seconds if the controller can't be reached.
     icon: mdi:water-off
     mode: single
+    fields:
+      watch:
+        description: >-
+          Keep watching for a while and close a zone that opens late. For Stop,
+          which can land after a zone was told to open but before it shows.
     sequence:
-      - repeat:
+      - &retic_close_until_closed
+        repeat:
           sequence:
             - variables:
                 open: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('state', 'eq', 'closed') | map(attribute='entity_id') | list }}"
@@ -1000,6 +1137,19 @@ script:
               value_template: >
                 {{ repeat.index >= 6 or states.valve | selectattr('entity_id', 'match', 'valve\.retic_')
                    | rejectattr('state', 'eq', 'closed') | list | length == 0 }}
+      - if:
+          - condition: template
+            value_template: "{{ watch | default(false) | bool(false) }}"
+        then:
+          - wait_template: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | selectattr('state', 'in', ['open', 'opening']) | list | length > 0 }}"
+            timeout:
+              seconds: 15
+            continue_on_timeout: true
+          - if:
+              - condition: template
+                value_template: "{{ wait.completed }}"
+            then:
+              - *retic_close_until_closed
 
 automation:
   - id: retic_scheduled_watering
@@ -1037,9 +1187,10 @@ automation:
           ahead_limit: "{{ state_attr('sensor.retic_next_run', 'skip_forecast_mm') | float(5) }}"
           mode: "{{ state_attr('sensor.retic_next_run', 'mode') or 'smart' }}"
           # Recheck history after the weather refresh, even if the timer
-          # fired from an old prediction. Other modes keep their intervals.
+          # fired from an old prediction.
           auto_weekdays: *retic_auto_weekdays
           auto_from: *retic_auto_from
+          ran_dates: *retic_ran_dates
           # Rain since midnight, which sensor.retic_dryness only counts after
           # the day ends. Each hourly value is the rain in the hour before.
           rain_today: >
@@ -1080,11 +1231,11 @@ automation:
             } }}
           # What each zone gets, in the schedule's order. A zone needing under
           # 3 minutes waits, and none gets over 45 (three of the WX8's runs).
-          #   fixed (Manual): each zone's set minutes.
-          #   days (Set days): what each zone is short (see
+          #   days (Set days): the minutes set for this day of the week.
+          #   smart (Auto): what each zone is short (see
           #     sensor.retic_dryness) less the rain since midnight, plus what
-          #     today has taken so far, which that only counts after midnight.
-          #   smart (Auto): the same, less the rain coming, but only on a
+          #     today has taken so far, which that only counts after midnight,
+          #     and less the rain coming, but only on a
           #     morning when a zone will reach its trigger by tonight (or is
           #     half way there on a day of 36 degrees or more), and only for
           #     zones the rain coming won't see to. When one zone goes, any other at 70% of
@@ -1097,26 +1248,24 @@ automation:
             {% set ns = namespace(out=[], go=false, rain=false, extra=[]) %}
             {% set credit = state_attr('sensor.retic_dryness', 'credit') or {} %}
             {% set elapsed = [[(now().hour + now().minute / 60 - 6) / 12, 0] | max, 1] | min %}
-            {% for zone in state_attr('sensor.retic_next_run', 'zones') or [] %}
-              {% if mode == 'fixed' %}
-                {% set ns.out = ns.out + [zone] %}
-              {% elif short is mapping and setup is mapping and zone.entity in short and zone.entity in setup %}
+            {% if mode == 'days' %}
+              {% set day = (state_attr('sensor.retic_next_run', 'week') or [])[now().weekday()] | default(none) %}
+              {% set ns.out = day.zones | selectattr('minutes', 'gt', 0) | list if day is mapping and day.on else [] %}
+            {% endif %}
+            {% for zone in (state_attr('sensor.retic_next_run', 'zones') or []) if mode == 'smart' %}
+              {% if short is mapping and setup is mapping and zone.entity in short and zone.entity in setup %}
                 {% set s = setup[zone.entity] %}
                 {% set mm = [short[zone.entity] - (rain_today | float(0)) + today_weather.et * s.crop * elapsed - credit.get(zone.entity, 0), 0] | max %}
                 {% set minutes = [(mm / s.rate) | round(2) | round(0, 'ceil') | int, 45] | min %}
                 {% set item = {'entity': zone.entity, 'minutes': minutes} %}
-                {% if mode == 'days' %}
-                  {% if minutes >= 3 %}{% set ns.out = ns.out + [item] %}{% endif %}
-                {% else %}
-                  {% set covered = mm > 0 and (rain_coming | float(0)) >= 0.8 * mm %}
-                  {# Only what the rain coming won't put back. #}
-                  {% set minutes = [([mm - (rain_coming | float(0)), 0] | max / s.rate) | round(2) | round(0, 'ceil') | int, 45] | min %}
-                  {% set item = {'entity': zone.entity, 'minutes': minutes} %}
-                  {% set needs = mm + today_weather.et * s.crop * (1 - elapsed) >= s.trigger or (hot and mm >= s.trigger / 2) %}
-                  {% if needs and covered %}{% set ns.rain = true %}{% endif %}
-                  {% if needs and not covered and minutes >= 3 %}{% set ns.go = true %}{% endif %}
-                  {% if (needs or mm >= 0.7 * s.trigger) and not covered and minutes >= 3 %}{% set ns.extra = ns.extra + [item] %}{% endif %}
-                {% endif %}
+                {% set covered = mm > 0 and (rain_coming | float(0)) >= 0.8 * mm %}
+                {# Only what the rain coming won't put back. #}
+                {% set minutes = [([mm - (rain_coming | float(0)), 0] | max / s.rate) | round(2) | round(0, 'ceil') | int, 45] | min %}
+                {% set item = {'entity': zone.entity, 'minutes': minutes} %}
+                {% set needs = mm + today_weather.et * s.crop * (1 - elapsed) >= s.trigger or (hot and mm >= s.trigger / 2) %}
+                {% if needs and covered %}{% set ns.rain = true %}{% endif %}
+                {% if needs and not covered and minutes >= 3 %}{% set ns.go = true %}{% endif %}
+                {% if (needs or mm >= 0.7 * s.trigger) and not covered and minutes >= 3 %}{% set ns.extra = ns.extra + [item] %}{% endif %}
               {% endif %}
             {% endfor %}
             {{ {'plan': ns.out if mode != 'smart' else (ns.extra if ns.go else []), 'rain': ns.rain and not ns.go} }}
@@ -1139,11 +1288,9 @@ automation:
               {% endfor %}
               {{ ns.out }}
             {% else %}{{ decision.plan }}{% endif %}
-          # wet: skipped because the garden doesn't need it, so the next run is
-          # the usual number of days away. Any other skip tries again tomorrow.
+          # wet: skipped because the garden doesn't need it.
           skip: >
             {% if is_state('input_boolean.retic_enabled', 'off') %}{{ {'reason': 'the retic is switched off'} }}
-            {# Counts like a skip for rain: the next is the usual days away. #}
             {% elif override == 'skip' %}{{ {'reason': 'skipped on Cannvas', 'wet': true} }}
             {% elif (mode == 'smart' or changed) and (is_state('script.retic_run_queue', 'on')
                       or not is_state('input_text.retic_queue', '')
@@ -1159,19 +1306,28 @@ automation:
             {# Fail closed: a missed watering is cheap, watering after heavy rain isn't,
                and the skip reason shows in Cannvas so a dead feed gets noticed. #}
             {% elif past is none or ahead is none %}{{ {'reason': "there's no rain data"} }}
-            {% elif mode != 'fixed' and states('sensor.retic_dryness') in ['unknown', 'unavailable'] %}{{ {'reason': "Home Assistant doesn't know how dry it is"} }}
-            {% elif mode != 'fixed' and states('sensor.retic_dryness') < (now().date() - timedelta(days=1)).isoformat() %}{{ {'reason': "yesterday's weather is incomplete"} }}
-            {% elif mode == 'fixed' and past >= past_limit %}{{ {'reason': past ~ ' mm of rain in the last 24 hours', 'wet': true} }}
-            {% elif mode != 'smart' and ahead >= ahead_limit %}{{ {'reason': ahead ~ ' mm of rain forecast in the next 12 hours', 'wet': true} }}
+            {% elif mode == 'smart' and states('sensor.retic_dryness') in ['unknown', 'unavailable'] %}{{ {'reason': "Home Assistant doesn't know how dry it is"} }}
+            {% elif mode == 'smart' and states('sensor.retic_dryness') < (now().date() - timedelta(days=1)).isoformat() %}{{ {'reason': "yesterday's weather is incomplete"} }}
+            {% elif mode == 'days' and past >= past_limit %}{{ {'reason': past ~ ' mm of rain in the last 24 hours', 'wet': true} }}
+            {% elif mode == 'days' and ahead >= ahead_limit %}{{ {'reason': ahead ~ ' mm of rain forecast in the next 12 hours', 'wet': true} }}
             {% elif mode == 'smart' and decision.rain %}{{ {'reason': rain_coming ~ ' mm of rain on the way', 'wet': true} }}
-            {% elif mode == 'smart' and plan | length == 0 %}{{ {'reason': 'nothing needs water', 'quiet': true} }}
-            {% elif plan | length == 0 %}{{ {'reason': "nothing's dry enough to need it", 'wet': true} }}
+            {% elif plan | length == 0 %}{{ {'reason': 'nothing needs water', 'quiet': true} }}
             {% else %}{{ {} }}
             {% endif %}
           reason: "{{ skip.reason | default('') }}"
       - condition: template
         value_template: >
           {{ changed or override == 'skip' or mode != 'smart' or (auto_from is not none and now().date().isoformat() >= auto_from) }}
+      # The schedule can be changed on Cannvas while the weather refreshes. If
+      # today's start moved, or the other mode starts at another time, leave it
+      # for then. And never water the same day twice.
+      - condition: template
+        value_template: "{{ now().date().isoformat() not in ran_dates }}"
+      - condition: template
+        value_template: >
+          {% set day = (state_attr('sensor.retic_next_run', 'week') or [])[now().weekday()] | default(none) %}
+          {% set start = day.start if mode == 'days' and day is mapping else state_attr('sensor.retic_next_run', 'start') %}
+          {{ start is none or (as_datetime(started) - today_at(start)).total_seconds() | abs < 300 }}
       # Auto checks every morning it expects to water. When the morning's
       # numbers say nothing needs it after all, that isn't logged as a skip,
       # so the history only shows real decisions.
@@ -1336,8 +1492,8 @@ automation:
 
   # sensor.retic_next_run never lands on a morning skipped on Cannvas, so the
   # scheduled watering doesn't fire then. Log the skip at the start time
-  # instead, so the history shows it and Set days and Manual count it like a
-  # skip for rain. Only once a morning, and not if the schedule logged it.
+  # instead, so the history shows it. Only once a morning, and not if the
+  # schedule logged it, or if Set days has that day switched off anyway.
   - id: retic_skipped_on_cannvas
     alias: Retic skipped on Cannvas
     description: Records a morning skipped on Cannvas in the watering history.
@@ -1346,8 +1502,10 @@ automation:
       - trigger: template
         value_template: >
           {% set days = state_attr('sensor.retic_overrides', 'days') %}
-          {% set start = state_attr('sensor.retic_next_run', 'start') or '06:00' %}
-          {{ days is mapping and days.get(now().date().isoformat()) == 'skip' and now() >= today_at(start) }}
+          {% set day = (state_attr('sensor.retic_next_run', 'week') or [])[now().weekday()] | default(none) if state_attr('sensor.retic_next_run', 'mode') == 'days' else none %}
+          {% set start = day.start if day is mapping else state_attr('sensor.retic_next_run', 'start') or '06:00' %}
+          {{ days is mapping and days.get(now().date().isoformat()) == 'skip' and now() >= today_at(start)
+             and (day is not mapping or day.on) }}
     conditions:
       - condition: template
         value_template: >
@@ -1357,7 +1515,9 @@ automation:
              and not (log | selectattr('at', 'defined') | map(attribute='at') | select('match', today) | list) }}
     actions:
       - variables:
-          at: "{{ today_at(state_attr('sensor.retic_next_run', 'start') or '06:00').isoformat() }}"
+          at: >-
+            {% set day = (state_attr('sensor.retic_next_run', 'week') or [])[now().weekday()] | default(none) if state_attr('sensor.retic_next_run', 'mode') == 'days' else none %}
+            {{ today_at(day.start if day is mapping else state_attr('sensor.retic_next_run', 'start') or '06:00').isoformat() }}
       - action: input_text.set_value
         target:
           entity_id: input_text.retic_last_result

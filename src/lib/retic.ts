@@ -7,27 +7,35 @@ export type ReticZone = {
   open: boolean;
 };
 
-export type ReticMode = "smart" | "days" | "fixed";
+export type ReticMode = "smart" | "days";
 export type ReticLevel = "greener" | "normal" | "saver";
+
+/** One day of the week in Set days: when it starts and each zone's minutes, 0 for not that day. */
+export type ReticSetDay = { start: string; on: boolean; zones: ReticQueueItem[] };
+
+/** The scheduled run under way: its steps in order, the one it's up to, and zones skipped part way. */
+export type ReticProgress = { run: string; steps: ReticQueueItem[]; index: number; skipped: string[] };
 
 export type ReticSchedule = {
   /** ISO time of the next scheduled watering, or null outside the season. */
   nextRun: string | null;
-  /** How many days apart runs are: the next is this many days after the last that watered or was skipped for rain. */
-  everyDays: number | null;
-  /** Auto (smart) picks the mornings and amounts, Set days (days) picks amounts, Manual (fixed) picks neither. */
+  /** Auto (smart) picks the days and amounts from the weather. Set days (days) follows `week`. */
   mode: ReticMode | null;
-  /** How green Auto and Set days keep things. */
+  /** How green Auto keeps things. */
   level: ReticLevel;
-  /** Local start time, like "06:00". */
+  /** Set days, Monday first. Null until Home Assistant sends all seven. */
+  week?: ReticSetDay[] | null;
+  /** Auto's local start time, like "06:00". */
   start: string | null;
   skipPastMm: number | null;
   skipForecastMm: number | null;
   running: boolean;
+  /** Only while a scheduled run waters. */
+  progress?: ReticProgress | null;
   lastResult: string | null;
   rainLast24h: number | null;
   rainNext12h: number | null;
-  /** The zones a scheduled run waters, in order. */
+  /** The zones Auto waters, in order. */
   zones?: { entityId: string; minutes: number | null }[];
 };
 
@@ -201,39 +209,151 @@ export function getDayPart(start: string | null | undefined): "morning" | "eveni
   return Number((start ?? "").split(":")[0]) >= 12 ? "evening" : "morning";
 }
 
-/** "Every day", "Every 2 days". */
-export function everyLabel(days: number | null): string {
-  return days === 1 ? "Every day" : `Every ${days ?? "few"} days`;
+export const WEEKDAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
+
+/** True when a day of Set days will water something. */
+export function isWateringDay(day: ReticSetDay): boolean {
+  return day.on && totalMinutes(day.zones) > 0;
 }
 
-/** "Every 2 days at 6:00 am", or "When needed, at 6:00 am" for Auto. */
-export function scheduleLabel(everyDays: number | null, start: string | null, mode: ReticMode | null = "fixed"): string {
-  const time = startLabel(start);
-  if (mode === "smart") return time ? `When needed, at ${time}` : "When needed";
-  return time ? `${everyLabel(everyDays)} at ${time}` : everyLabel(everyDays);
+/** "45 min", "1 h 40 min", "2 h". */
+export function formatLongMinutes(minutes: number): string {
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  return [hours ? `${hours} h` : "", rest || !hours ? `${rest} min` : ""].filter(Boolean).join(" ");
+}
+
+/** "8:00 pm · 5 parts · 1 h 40 min", or "No watering". */
+export function describeSetDay(day: ReticSetDay): string {
+  if (!isWateringDay(day)) return "No watering";
+  const parts = day.zones.filter(({ minutes }) => minutes > 0).length;
+  return `${startLabel(day.start)} · ${parts} ${parts === 1 ? "part" : "parts"} · ${formatLongMinutes(totalMinutes(day.zones))}`;
+}
+
+/** "Sunday, Wednesday and Friday" from weekday positions, Monday 0. */
+function listWeekdays(days: number[]): string {
+  const names = days.map((day) => WEEKDAYS[day]);
+  return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : names[0] ?? "";
+}
+
+/** "When needed, at 6:00 am" for Auto, or the days that water for Set days. */
+export function scheduleLabel(schedule: Pick<ReticSchedule, "mode" | "start" | "week">): string {
+  if (schedule.mode !== "days") {
+    const time = startLabel(schedule.start);
+    return time ? `When needed, at ${time}` : "When needed";
+  }
+  const days = (schedule.week ?? []).flatMap((day, index) => (isWateringDay(day) ? [index] : []));
+  if (days.length === 7) return "Every day";
+  return days.length ? listWeekdays(days) : "No days switched on";
 }
 
 /** A schedule being changed on the page. */
-export type ReticScheduleDraft = { start: string; everyDays: number; mode: ReticMode; level: ReticLevel; zones: ReticQueueItem[] };
+export type ReticScheduleDraft = { start: string; mode: ReticMode; level: ReticLevel; zones: ReticQueueItem[]; week: ReticSetDay[] };
 
 /** The schedule Home Assistant is running, as a draft to change. */
 export function scheduleDraft(schedule: ReticSchedule | undefined): ReticScheduleDraft {
   return {
     start: schedule?.start ?? "06:00",
-    everyDays: schedule?.everyDays ?? 2,
     mode: schedule?.mode ?? "smart",
     level: schedule?.level ?? "normal",
     zones: (schedule?.zones ?? []).flatMap(({ entityId, minutes }) => (minutes == null ? [] : [{ entityId, minutes }])),
+    week: schedule?.week ?? [],
   };
 }
 
 export function sameSchedule(left: ReticScheduleDraft, right: ReticScheduleDraft): boolean {
   return left.start === right.start
-    && left.everyDays === right.everyDays
     && left.mode === right.mode
     && left.level === right.level
     && left.zones.length === right.zones.length
-    && left.zones.every((zone, index) => zone.entityId === right.zones[index].entityId && zone.minutes === right.zones[index].minutes);
+    && left.zones.every((zone, index) => zone.entityId === right.zones[index].entityId && zone.minutes === right.zones[index].minutes)
+    && left.week.length === right.week.length
+    && left.week.every((day, index) => sameSetDay(day, right.week[index]));
+}
+
+/** True when two days water the same: on or off, when, and each zone's minutes. */
+export function sameSetDay(left: ReticSetDay, right: ReticSetDay): boolean {
+  const minutesFor = (day: ReticSetDay, entityId: string) => day.zones.find((zone) => zone.entityId === entityId)?.minutes ?? 0;
+  return left.on === right.on
+    && left.start === right.start
+    && [...left.zones, ...right.zones].every(({ entityId }) => minutesFor(left, entityId) === minutesFor(right, entityId));
+}
+
+/** A day with one zone's minutes changed, 0 to 45. Giving a day water switches it on, and taking it all away switches it off. */
+export function setDayMinutes(day: ReticSetDay, entityId: string, minutes: number): ReticSetDay {
+  const limited = Math.max(0, Math.min(MAX_PLAN_MINUTES, minutes));
+  const zones = day.zones.map((zone) => (zone.entityId === entityId ? { ...zone, minutes: limited } : zone));
+  return { ...day, zones, on: totalMinutes(zones) > 0 };
+}
+
+/** A day switched on or off. It keeps its minutes, and one that never had any starts with 15 each. */
+export function switchDay(day: ReticSetDay, on: boolean): ReticSetDay {
+  const empty = totalMinutes(day.zones) === 0;
+  return { ...day, on, zones: on && empty ? day.zones.map((zone) => ({ ...zone, minutes: 15 })) : day.zones };
+}
+
+/** The start time `by` places along from `current`. One that isn't offered moves to the nearest that is. */
+export function stepStartTime(times: string[], current: string, by: number): string {
+  const at = times.indexOf(current);
+  if (at >= 0) return times[Math.min(Math.max(at + by, 0), times.length - 1)];
+  const minutesOf = (time: string) => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+  const gap = (time: string) => Math.abs(minutesOf(time) - minutesOf(current));
+  return times.reduce((best, time) => (gap(time) < gap(best) ? time : best), times[0] ?? current);
+}
+
+/** One line of the list shown while the schedule waters. */
+export type ReticRunRow = {
+  entityId: string;
+  state: "done" | "skipped" | "now" | "next";
+  /** For the zone on now, counting turns that follow straight on. */
+  minutesLeft: number | null;
+  /** When a coming zone should start, as epoch ms. */
+  startsAt: number | null;
+  /** Auto waters a long zone in turns with others between, so it can be listed more than once. */
+  turn: { number: number; of: number } | null;
+};
+
+// What Home Assistant takes to close one zone and open the next, and to open the same one again.
+const NEXT_ZONE_MS = 8_000;
+const SAME_ZONE_MS = 28_000;
+
+/** What the scheduled run has done, is doing and has to come, and when it ends. Null when there isn't one. */
+export function listRunRows(status: ReticStatus, now = Date.now()): { rows: ReticRunRow[]; endsAt: number } | null {
+  const progress = status.schedule?.running ? status.schedule.progress : null;
+  if (!progress) return null;
+  const { steps, index, skipped } = progress;
+  const groups: { entityId: string; first: number; last: number }[] = [];
+  steps.forEach(({ entityId }, step) => {
+    const group = groups.at(-1);
+    if (group?.entityId === entityId) group.last = step;
+    else groups.push({ entityId, first: step, last: step });
+  });
+  const lengthFrom = (from: number, to: number) => steps.slice(from, to + 1).reduce((ms, { minutes }, offset) => ms + minutes * 60_000 + (offset ? SAME_ZONE_MS : 0), 0);
+
+  let cursor = now;
+  const rows = groups.map(({ entityId, first, last }, position): ReticRunRow => {
+    const turns = groups.flatMap((group, at) => (group.entityId === entityId ? [at] : []));
+    const turn = turns.length > 1 ? { number: turns.indexOf(position) + 1, of: turns.length } : null;
+    const row = { entityId, minutesLeft: null, startsAt: null, turn };
+    const isSkipped = skipped.includes(entityId);
+    if (last < index) {
+      // An earlier turn of a zone skipped later did water.
+      const skippedLater = turns.some((at) => at > position && groups[at].first <= index);
+      return { ...row, state: isSkipped && !skippedLater ? "skipped" : "done" };
+    }
+    if (first <= index) {
+      const ends = status.run?.entityId === entityId ? Date.parse(status.run.endsAt) : Number.NaN;
+      const current = Number.isFinite(ends) ? Math.max(0, ends - now) : steps[index].minutes * 60_000;
+      const left = isSkipped ? 0 : current + (last > index ? SAME_ZONE_MS + lengthFrom(index + 1, last) : 0);
+      cursor += left;
+      return { ...row, state: "now", minutesLeft: Math.ceil(left / 60_000) };
+    }
+    if (isSkipped) return { ...row, state: "skipped" };
+    const startsAt = cursor + NEXT_ZONE_MS;
+    cursor = startsAt + lengthFrom(first, last);
+    return { ...row, state: "next", startsAt };
+  });
+  return { rows, endsAt: cursor };
 }
 
 export function totalMinutes(zones: { minutes: number | null }[]): number {
@@ -252,8 +372,13 @@ export function perthDate(time: number): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: ZONE }).format(time);
 }
 
+/** The local time, "20:00", of a time in Perth. */
+export function perthTime(time: number): string {
+  return new Intl.DateTimeFormat("en-GB", { timeZone: ZONE, hour: "2-digit", minute: "2-digit" }).format(time);
+}
+
 /** "6 am", "6:30 am". */
-function clockLabel(time: number): string {
+export function clockLabel(time: number): string {
   return new Intl.DateTimeFormat("en-AU", { timeZone: ZONE, hour: "numeric", minute: "2-digit" })
     .format(time).replace(/\s/g, " ").replace(":00", "").toLowerCase();
 }
@@ -284,11 +409,10 @@ export function predictedSkip(
   if (schedule && (schedule.rainLast24h == null || schedule.rainNext12h == null)) return "Home Assistant has no rain data";
   const pastLimit = schedule?.skipPastMm ?? 3;
   const forecastLimit = schedule?.skipForecastMm ?? 5;
-  // Auto already plans its mornings around the rain.
+  // Auto already plans its days around the rain.
   if (schedule?.mode === "smart") return null;
-  // With Set days, rain that's already fallen just means less watering.
-  if (runRain && schedule?.mode !== "days" && runRain.before >= pastLimit) return `${formatMm(runRain.before)} of rain by then`;
-  if (runRain && runRain.after >= forecastLimit) return `${formatMm(runRain.after)} of rain forecast that ${getDayPart(schedule?.start) === "evening" ? "night" : "morning"}`;
+  if (runRain && runRain.before >= pastLimit) return `${formatMm(runRain.before)} of rain by then`;
+  if (runRain && runRain.after >= forecastLimit) return `${formatMm(runRain.after)} of rain forecast that ${getDayPart(schedule?.nextRun ? perthTime(Date.parse(schedule.nextRun)) : schedule?.start) === "evening" ? "night" : "morning"}`;
   return null;
 }
 
@@ -315,6 +439,12 @@ export function reticOutlook(
   if (!status.available) return { headline: "Controller offline", detail: "Check it's plugged in and on Wi-Fi", tone: "warn" };
 
   const open = status.zones?.find((zone) => zone.open);
+  const list = listRunRows(status, now);
+  if (list) {
+    const names = new Map((status.zones ?? []).map(({ entityId, name }) => [entityId, name]));
+    const current = list.rows.find(({ state }) => state === "now");
+    return { headline: `Watering now, done about ${clockLabel(list.endsAt)}`, detail: names.get(current?.entityId ?? "") ?? "Between zones", tone: "watering" };
+  }
   // A scheduled run can water a zone in several passes, with gaps between, so
   // its finish comes from what the whole run set out to do.
   const run = schedule?.running ? status.history?.at(-1) : null;
@@ -357,6 +487,9 @@ export function reticOutlook(
   if (!Number.isFinite(at)) {
     if (schedule?.mode === "smart" && ![6, 7, 8].includes(Number(perthDate(now).slice(5, 7)))) {
       return { headline: "No watering needed this week", detail: "Auto checks again each watering day", tone: "off" };
+    }
+    if (schedule?.mode === "days" && !(schedule.week ?? []).some(isWateringDay)) {
+      return { headline: "No watering scheduled", detail: "No days are switched on", tone: "off" };
     }
     return { headline: "No watering scheduled", detail: "The schedule is off June to August", tone: "off" };
   }
@@ -492,6 +625,24 @@ function perthIso(timeMs: number): string {
   return `${shifted.toISOString().slice(0, 19)}+08:00`;
 }
 
+/** Joins scheduled turns of the same zone that follow straight on, as one run. The controller can only water 15 minutes at a time. */
+export function joinBackToBackRuns(runs: ReticZoneRun[]): ReticZoneRun[] {
+  const joined: ReticZoneRun[] = [];
+  for (const run of runs) {
+    const last = joined.at(-1);
+    const gap = last ? Date.parse(run.startAt) - Date.parse(last.endAt) : Number.NaN;
+    if (last && last.entityId === run.entityId && last.kind === "scheduled" && run.kind === "scheduled" && !last.open && gap >= 0 && gap <= 60_000) {
+      joined[joined.length - 1] = {
+        ...run,
+        startAt: last.startAt,
+        minutes: roundTenths(last.minutes + run.minutes),
+        mm: last.mm != null && run.mm != null ? roundTenths(last.mm + run.mm) : null,
+      };
+    } else joined.push(run);
+  }
+  return joined;
+}
+
 /** Splits a run at Perth midnight boundaries so duration and depth land on the days they happened. */
 export function splitRunByPerthDay(run: ReticZoneRun): { date: string; run: ReticZoneRun }[] {
   const startMs = Date.parse(run.startAt);
@@ -561,7 +712,7 @@ export function buildReticChartDays({
   }
 
   const runsByDate = new Map<string, ReticZoneRun[]>();
-  for (const run of runs ?? []) {
+  for (const run of joinBackToBackRuns(runs ?? [])) {
     for (const slice of splitRunByPerthDay(run)) {
       const list = runsByDate.get(slice.date);
       if (list) list.push(slice.run);
@@ -639,10 +790,19 @@ export function buildReticChartDays({
 /** The most a zone gets in one scheduled run. Home Assistant splits it into passes of up to 15 minutes. */
 export const MAX_PLAN_MINUTES = 45;
 
+/** The Set days entry for a local date, like "2026-12-23". */
+function findSetDay(week: ReticSetDay[] | null | undefined, date: string): ReticSetDay | null {
+  return week?.[(new Date(`${date}T12:00:00Z`).getUTCDay() + 6) % 7] ?? null;
+}
+
 /** The minutes each scheduled zone starts with in the plan sheet, in the schedule's order. */
 export function planDraft(retic: ReticStatus, planned: ReticPlanDay | null, fill: boolean): ReticQueueItem[] {
   // The schedule's zones in its order, then any others, so a morning can water a zone the schedule leaves out.
-  const scheduled = (retic.schedule?.zones ?? []).map(({ entityId, minutes }) => ({ entityId, most: minutes ?? 15 }));
+  const setDay = retic.schedule?.mode === "days" && planned ? findSetDay(retic.schedule.week, planned.date) : null;
+  const scheduled = setDay
+    // A day that's switched off still remembers its minutes.
+    ? setDay.zones.map(({ entityId, minutes }) => ({ entityId, most: totalMinutes(setDay.zones) ? minutes : 15 }))
+    : (retic.schedule?.zones ?? []).map(({ entityId, minutes }) => ({ entityId, most: minutes ?? 15 }));
   const others = (retic.zones ?? []).filter(({ entityId }) => !scheduled.some((zone) => zone.entityId === entityId)).map(({ entityId }) => ({ entityId, most: 15 }));
   const order = [...scheduled, ...others];
   const chosen = planned?.override === "skip" ? [] : planned?.zones ?? [];
@@ -669,9 +829,12 @@ export function planWhy(retic: ReticStatus, date: string): string {
   if (weather?.maxC != null) parts.push(`${Math.round(weather.maxC)}°`);
   if (weather) parts.push(weather.rainMm != null && weather.rainMm >= 0.1 ? `${weather.rainMm.toFixed(1)} mm rain due` : "no rain due");
   if (weather?.et0Mm != null) parts.push(`about ${Math.round(weather.et0Mm)} mm drying`);
+  const weatherSentence = parts.length ? `${capitaliseFirst(parts.join(", "))}.` : "";
+  // Set days waters the same however dry it is.
+  if (retic.schedule?.mode === "days") return weatherSentence;
   const names = new Map((retic.zones ?? []).map(({ entityId, name }) => [entityId, name]));
   const driest = [...(retic.dryness ?? [])].sort((a, b) => b.shortMm - a.shortMm)[0];
-  const sentence = parts.length ? `${capitaliseFirst(parts.join(", "))}.` : "";
+  const sentence = weatherSentence;
   if (!driest || driest.shortMm <= 0) return `${sentence}${sentence ? " " : ""}Every zone is watered up right now.`.trim();
   const trigger = driest.triggerMm != null ? ` (Auto waters at ${formatTrigger(driest.triggerMm)})` : "";
   return `${sentence}${sentence ? " " : ""}${names.get(driest.entityId) ?? "One zone"} is ${formatTrigger(driest.shortMm)} dry now${trigger}.`;

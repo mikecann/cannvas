@@ -233,7 +233,15 @@ export class FakeHouse {
       case "POST /api/retic/schedule": {
         const draft = body as ReticScheduleDraft;
         const schedule = this.retic.schedule;
-        if (schedule) this.retic = { ...this.retic, schedule: { ...schedule, start: draft.start, everyDays: draft.everyDays, mode: draft.mode, level: draft.level, zones: draft.zones } };
+        if (schedule) this.retic = { ...this.retic, schedule: { ...schedule, start: draft.start, week: draft.week, mode: draft.mode, level: draft.level, zones: draft.zones } };
+        return ok();
+      }
+      case "POST /api/retic/skip": {
+        // Home Assistant closes this part and starts the next a few seconds later.
+        const progress = this.retic.schedule?.progress;
+        if (this.retic.schedule && progress) {
+          this.retic = { ...this.retic, schedule: { ...this.retic.schedule, progress: { ...progress, skipped: [...progress.skipped, String(body.entityId)] } } };
+        }
         return ok();
       }
       case "POST /api/retic/enabled":

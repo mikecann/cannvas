@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { buildReticChartDays, planDraft, planDraftChanged, planWhy, weatherKind, weekPageEnd, weekRangeLabel, computeChartMaxMinutes, dialBlocksWatering, editQueue, formatBarMinutes, formatRunMinutes, formatRunTime, getDayPart, getZoneColor, minutesLeftLabel, predictedSkip, reticOutlook, runMarks, sameSchedule, scheduleDraft, scheduleLabel, splitRunByPerthDay, startLabel, tapEdit, totalMinutes, zoneMinutesLeft } from "../src/lib/retic.ts";
+import { buildReticChartDays, describeSetDay, joinBackToBackRuns, listRunRows, sameSetDay, setDayMinutes, stepStartTime, switchDay, planDraft, planDraftChanged, planWhy, weatherKind, weekPageEnd, weekRangeLabel, computeChartMaxMinutes, dialBlocksWatering, editQueue, formatBarMinutes, formatRunMinutes, formatRunTime, getDayPart, getZoneColor, minutesLeftLabel, predictedSkip, reticOutlook, runMarks, sameSchedule, scheduleDraft, scheduleLabel, splitRunByPerthDay, startLabel, tapEdit, totalMinutes, zoneMinutesLeft } from "../src/lib/retic.ts";
 import { dailyRain, rainAroundRun } from "../src/lib/reticRain.ts";
 
 const now = Date.parse("2026-09-29T15:20:00+08:00");
+/** Seven days at 8 pm, on with that many minutes for the front grass where given. */
+const setWeek = (minutes) => Array.from({ length: 7 }, (_, day) => ({
+  start: "20:00", on: day in minutes, zones: [{ entityId: "valve.retic_back_grass_right", minutes: 0 }, { entityId: "valve.retic_front_grass", minutes: minutes[day] ?? 0 }],
+}));
 const zone = (entityId, open) => ({ zone: 1, entityId, name: "Zone", state: open ? "open" : "closed", open });
 
 test("counts down a Cannvas run from its end time, rounding up", () => {
@@ -41,10 +45,13 @@ test("only the RUN dial position allows watering", () => {
 });
 
 test("describes the schedule days and start time", () => {
-  assert.equal(scheduleLabel(2, "06:00"), "Every 2 days at 6:00 am");
-  assert.equal(scheduleLabel(1, "18:30"), "Every day at 6:30 pm");
-  assert.equal(scheduleLabel(null, null), "Every few days");
-  assert.equal(scheduleLabel(2, "05:30", "smart"), "When needed, at 5:30 am");
+  const week = setWeek({ 6: 25, 2: 25, 4: 25 });
+  assert.equal(scheduleLabel({ mode: "days", start: "06:00", week }), "Wednesday, Friday and Sunday");
+  assert.equal(scheduleLabel({ mode: "days", start: null, week: setWeek({ 0: 10 }) }), "Monday");
+  assert.equal(scheduleLabel({ mode: "days", start: null, week: setWeek({ 0: 1, 1: 1, 2: 1, 3: 1, 4: 1, 5: 1, 6: 1 }) }), "Every day");
+  // On but with no minutes is still a day without water.
+  assert.equal(scheduleLabel({ mode: "days", start: null, week: setWeek({ 0: 0 }) }), "No days switched on");
+  assert.equal(scheduleLabel({ mode: "smart", start: "05:30" }), "When needed, at 5:30 am");
 });
 
 // Monday 9 Nov 2026, 7:49 am in Perth. The next run is Wednesday at 6 am.
@@ -59,7 +66,7 @@ const ready = (extra = {}) => ({
   rainDetected: false,
   zones,
   schedule: {
-    nextRun: "2026-11-11T06:00:00+08:00", everyDays: 3, mode: "fixed", level: "normal", start: "06:00", skipPastMm: 3, skipForecastMm: 5, running: false,
+    nextRun: "2026-11-11T06:00:00+08:00", mode: "days", level: "normal", start: "06:00", week: setWeek({ 2: 25 }), skipPastMm: 3, skipForecastMm: 5, running: false,
     lastResult: null, rainLast24h: 0, rainNext12h: 0,
     zones: [{ entityId: "valve.retic_back_grass_right", minutes: 15 }, { entityId: "valve.retic_back_grass_left", minutes: 15 }, { entityId: "valve.retic_front_grass", minutes: 10 }],
   },
@@ -82,7 +89,7 @@ test("predicts a skip from rain before or after the run, using the schedule's li
   assert.deepEqual(reticOutlook(ready(), { before: 7.2, after: 0 }, monday), { headline: "Wednesday's watering will skip", detail: "7.2 mm of rain by then", tone: "skip" });
   assert.equal(predictedSkip(ready(), { before: 0, after: 5 }), "5.0 mm of rain forecast that morning");
   assert.equal(predictedSkip(ready(), { before: 2.9, after: 4.9 }), null);
-  const evening = ready({ schedule: { ...ready().schedule, start: "20:00" } });
+  const evening = ready({ schedule: { ...ready().schedule, nextRun: "2026-11-11T20:00:00+08:00" } });
   assert.equal(predictedSkip(evening, { before: 0, after: 5 }), "5.0 mm of rain forecast that night");
 });
 
@@ -257,16 +264,16 @@ test("turns the running schedule into a draft and spots changes to it", () => {
   const draft = scheduleDraft(ready().schedule);
   assert.deepEqual(draft, {
     start: "06:00",
-    everyDays: 3,
-    mode: "fixed",
+    mode: "days",
     level: "normal",
     zones: [{ entityId: "valve.retic_back_grass_right", minutes: 15 }, { entityId: "valve.retic_back_grass_left", minutes: 15 }, { entityId: "valve.retic_front_grass", minutes: 10 }],
+    week: setWeek({ 2: 25 }),
   });
   assert.equal(totalMinutes(draft.zones), 40);
   assert.ok(sameSchedule(draft, structuredClone(draft)));
   assert.ok(!sameSchedule(draft, { ...draft, start: "05:45" }));
-  assert.ok(!sameSchedule(draft, { ...draft, everyDays: 2 }));
-  assert.ok(!sameSchedule(draft, { ...draft, mode: "days" }));
+  assert.ok(!sameSchedule(draft, { ...draft, week: setWeek({ 3: 25 }) }));
+  assert.ok(!sameSchedule(draft, { ...draft, mode: "smart" }));
   assert.ok(!sameSchedule(draft, { ...draft, level: "greener" }));
   assert.ok(!sameSchedule(draft, { ...draft, zones: [...draft.zones].reverse() }));
   assert.ok(!sameSchedule(draft, { ...draft, zones: draft.zones.slice(1) }));
@@ -275,11 +282,84 @@ test("turns the running schedule into a draft and spots changes to it", () => {
   assert.deepEqual(picked.map(({ entityId }) => entityId), ["valve.retic_front_grass", "valve.retic_back_grass_left"]);
 });
 
-test("with Set days, rain that's already fallen doesn't skip the run", () => {
-  const auto = ready({ schedule: { ...ready().schedule, mode: "days" } });
-  assert.equal(predictedSkip(auto, { before: 6, after: 0 }), null);
-  assert.match(predictedSkip(auto, { before: 0, after: 8 }), /8\.0 mm of rain forecast/);
-  assert.match(predictedSkip(ready(), { before: 6, after: 0 }), /6\.0 mm of rain by then/);
+test("Set days with nothing switched on says so, rather than blaming winter", () => {
+  const off = (week, nextRun = null) => reticOutlook(ready({ schedule: { ...ready().schedule, nextRun, week } }), null, monday).detail;
+  assert.equal(off(setWeek({})), "No days are switched on");
+  assert.equal(off(setWeek({ 2: 25 })), "The schedule is off June to August");
+});
+
+test("describes, changes, switches and compares a day of the week", () => {
+  const [off, on] = setWeek({ 1: 40 });
+  assert.equal(describeSetDay(on), "8:00 pm · 1 part · 40 min");
+  assert.equal(describeSetDay(off), "No watering");
+  const longer = setDayMinutes(setDayMinutes(on, "valve.retic_back_grass_right", 45), "valve.retic_front_grass", 99);
+  assert.equal(describeSetDay(longer), "8:00 pm · 2 parts · 1 h 30 min");
+  // Taking away the last minutes switches the day off, and adding some switches it on.
+  assert.equal(setDayMinutes(on, "valve.retic_front_grass", 0).on, false);
+  assert.equal(setDayMinutes(off, "valve.retic_front_grass", 5).on, true);
+  // Off keeps the minutes. A day that never had any starts with 15 each.
+  assert.equal(totalMinutes(switchDay(on, false).zones), 40);
+  assert.deepEqual(switchDay(switchDay(on, false), true), on);
+  assert.equal(totalMinutes(switchDay(off, true).zones), 30);
+  assert.ok(sameSetDay(on, { ...on, zones: [...on.zones].reverse() }));
+  assert.ok(!sameSetDay(on, { ...on, start: "06:00" }));
+  assert.ok(!sameSetDay(on, off));
+});
+
+test("steps through the start times offered", () => {
+  const times = ["07:45", "08:00", "18:00", "18:15"];
+  assert.equal(stepStartTime(times, "08:00", 1), "18:00");
+  assert.equal(stepStartTime(times, "18:00", -1), "08:00");
+  assert.equal(stepStartTime(times, "18:15", 1), "18:15");
+  assert.equal(stepStartTime(times, "17:00", 1), "18:00");
+});
+
+const RIGHT = "valve.retic_back_grass_right";
+const LEFT = "valve.retic_back_grass_left";
+const FRONT = "valve.retic_front_grass";
+const clock = (ms) => new Date(ms).toISOString();
+/** A scheduled run with this zone open for `left` more minutes. */
+const scheduledRun = (steps, index, { left = null, skipped = [] } = {}) => ready({
+  run: left == null ? null : { entityId: steps[index][0], endsAt: clock(monday + left * 60_000) },
+  schedule: { ...ready().schedule, running: true, progress: { run: "a", index, skipped, steps: steps.map(([entityId, minutes]) => ({ entityId, minutes })) } },
+});
+const brief = ({ rows }) => rows.map(({ entityId, state, minutesLeft, turn }) => [entityId, state, minutesLeft, turn && `${turn.number}/${turn.of}`]);
+
+test("lists a Set days run with each part once, however many goes the controller needs", () => {
+  const steps = [[RIGHT, 15], [RIGHT, 15], [LEFT, 10], [FRONT, 13], [FRONT, 12]];
+  const list = listRunRows(scheduledRun(steps, 0, { left: 5 }), monday);
+  // 5 minutes, 28 seconds to open it again, then 15.
+  assert.deepEqual(brief(list), [[RIGHT, "now", 21, null], [LEFT, "next", null, null], [FRONT, "next", null, null]]);
+  assert.equal(list.rows[1].startsAt, monday + (20 * 60 + 28 + 8) * 1000);
+  assert.equal(list.endsAt, monday + ((20 + 10 + 25) * 60 + 28 * 2 + 8 * 2) * 1000);
+  // Between its two goes the valve is shut, and it's still the one on now.
+  assert.deepEqual(brief(listRunRows(scheduledRun(steps, 1), monday))[0], [RIGHT, "now", 15, null]);
+  assert.deepEqual(brief(listRunRows(scheduledRun(steps, 4, { left: 2 }), monday)), [[RIGHT, "done", null, null], [LEFT, "done", null, null], [FRONT, "now", 2, null]]);
+  assert.equal(reticOutlook(scheduledRun(steps, 4, { left: 2 }), null, monday).tone, "watering");
+});
+
+test("lists Auto's turns, and a skipped part misses the rest of its turns", () => {
+  const steps = [[RIGHT, 15], [FRONT, 10], [RIGHT, 15], [FRONT, 10]];
+  assert.deepEqual(brief(listRunRows(scheduledRun(steps, 1, { left: 4 }), monday)), [
+    [RIGHT, "done", null, "1/2"], [FRONT, "now", 4, "1/2"], [RIGHT, "next", null, "2/2"], [FRONT, "next", null, "2/2"],
+  ]);
+  const skipping = listRunRows(scheduledRun(steps, 1, { left: 4, skipped: [FRONT] }), monday);
+  assert.deepEqual(brief(skipping), [[RIGHT, "done", null, "1/2"], [FRONT, "now", 0, "1/2"], [RIGHT, "next", null, "2/2"], [FRONT, "skipped", null, "2/2"]]);
+  assert.equal(skipping.endsAt, monday + (15 * 60 + 8) * 1000);
+  assert.deepEqual(brief(listRunRows(scheduledRun(steps, 2, { left: 4, skipped: [FRONT] }), monday))[1], [FRONT, "skipped", null, "1/2"]);
+});
+
+test("there's no list without a run under way", () => {
+  const status = scheduledRun([[RIGHT, 15]], 0);
+  assert.equal(listRunRows({ ...status, schedule: { ...status.schedule, running: false } }, monday), null);
+  assert.equal(listRunRows({ ...status, schedule: { ...status.schedule, progress: null } }, monday), null);
+});
+
+test("joins scheduled goes of the same zone that follow straight on", () => {
+  const run = (entityId, start, end, kind = "scheduled") => ({ entityId, startAt: `2026-12-05T20:${start}+08:00`, endAt: `2026-12-05T20:${end}+08:00`, minutes: 10, mm: 5, kind });
+  const joined = joinBackToBackRuns([run(RIGHT, "00:00", "10:00"), run(RIGHT, "10:28", "20:28"), run(FRONT, "20:36", "30:36"), run(RIGHT, "30:44", "40:44"), run(RIGHT, "41:00", "51:00", "manual")]);
+  assert.deepEqual(joined.map(({ entityId, minutes, mm }) => [entityId, minutes, mm]), [[RIGHT, 20, 10], [FRONT, 10, 5], [RIGHT, 10, 5], [RIGHT, 10, 5]]);
+  assert.deepEqual([joined[0].startAt, joined[0].endAt], ["2026-12-05T20:00:00+08:00", "2026-12-05T20:20:28+08:00"]);
 });
 
 test("Auto says when it expects to water, or that nothing's needed this week", () => {

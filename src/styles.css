@@ -1265,7 +1265,8 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .retic-edit-modes { margin-top: 18px; }
 .retic-edit-modes button { flex: 1 1 0; min-height: 68px; font-size: 1.35rem; }
 .retic-info-card .retic-edit-modes + .retic-edit-hint { margin: 10px 0 14px; }
-.retic-edit-zone .retic-zone-switch { position: relative; width: 112px; height: 64px; margin-right: 12px; flex: 0 0 auto; padding: 6px; border: 0; border-radius: 32px; background: #c9c2b6; cursor: pointer; transition: background .2s; }
+.retic-zone-switch { position: relative; width: 112px; height: 64px; flex: 0 0 auto; padding: 6px; border: 0; border-radius: 32px; background: #c9c2b6; cursor: pointer; transition: background .2s; }
+.retic-edit-zone .retic-zone-switch { margin-right: 12px; }
 .retic-zone-switch span { display: block; width: 52px; height: 52px; border-radius: 50%; background: white; box-shadow: 0 3px 10px rgba(0,0,0,.18); transition: transform .2s; }
 .retic-zone-switch[aria-checked="true"] { background: #2f7fb8; }
 .retic-zone-switch[aria-checked="true"] span { transform: translateX(48px); }
@@ -1276,6 +1277,49 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .retic-edit-reset { min-height: 52px; padding: 0 16px; display: inline-flex; align-items: center; gap: 8px; border: 1px solid #e2dbd0; border-radius: 14px; color: var(--ink); background: var(--paper); font-size: 1.05rem; font-weight: 800; cursor: pointer; }
 .retic-edit-reset svg { width: 20px; height: 20px; }
 .retic-edit-reset:disabled { opacity: .45; cursor: default; }
+.retic-week { margin: 0 0 16px; display: flex; flex-direction: column; gap: 10px; }
+.retic-week-day { min-height: 116px; padding-right: 18px; display: flex; align-items: center; border: 1px solid #e2dbd0; border-radius: 22px; }
+.retic-week-open { min-width: 0; min-height: 114px; padding: 0 22px; flex: 1 1 auto; display: flex; align-items: center; justify-content: space-between; border: 0; border-radius: 22px; background: transparent; text-align: left; cursor: pointer; }
+.retic-week-open:active { background: #f7f3ec; }
+.retic-week-open strong { display: block; font: 700 1.75rem/1.1 "Fraunces", serif; }
+.retic-week-open small { display: block; margin-top: 6px; color: #1f6fa6; font-size: 1.2rem; font-weight: 700; }
+.retic-week-open svg { width: 30px; height: 30px; flex: 0 0 auto; color: #a39e94; }
+.retic-week-day.left-out strong, .retic-week-day.left-out small { color: var(--muted); }
+.retic-week-back { min-height: 52px; margin: -8px 0 0 -10px; padding: 0 16px 0 6px; display: inline-flex; align-items: center; gap: 4px; border: 0; border-radius: 14px; color: #1f6fa6; background: transparent; font-size: 1.25rem; font-weight: 800; cursor: pointer; }
+.retic-week-back svg { width: 28px; height: 28px; }
+.retic-day-title { padding-right: 14px; display: flex; align-items: center; justify-content: space-between; }
+.retic-day-title + .retic-edit-start { margin-top: 10px; }
+.retic-edit-zone .car-stepper { padding-right: 8px; }
+.retic-edit-zone .car-stepper button { color: #1f6fa6; background: #e6f1f9; }
+.retic-edit-zone .car-stepper strong { min-width: 130px; font-size: 1.6rem; }
+.retic-edit-zone .retic-swatch { width: 18px; height: 18px; flex: 0 0 auto; }
+.retic-edit-zone.left-out .retic-swatch { opacity: .3; }
+.retic-edit-zone.left-out .car-stepper strong { color: var(--muted); }
+.retic-day-copy { margin: 14px 0 18px; }
+.retic-day-copy > span { color: var(--muted); font-size: 1.15rem; font-weight: 600; }
+.retic-day-copy > div { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 10px; }
+.retic-day-copy button { min-height: 62px; flex: 1 1 88px; border: 0; border-radius: 16px; background: #ece5d8; font-size: 1.2rem; font-weight: 800; cursor: pointer; }
+.retic-day-copy button:disabled { opacity: .4; cursor: default; }
+.retic-day-copy button.on { opacity: 1; color: white; background: #2f7fb8; }
+
+/* A scheduled run, part by part, in place of the chart while it waters. */
+.retic-run-list { margin-top: 26px; }
+.retic-run-list ol { margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; list-style: none; }
+.retic-run-list li { min-height: 70px; padding: 0 22px; display: flex; align-items: center; gap: 16px; border-radius: 20px; font-size: 1.45rem; font-weight: 700; }
+.retic-run-list li strong { min-width: 0; flex: 1 1 auto; font: 700 1.7rem/1.1 "Fraunces", serif; }
+.retic-run-list li strong small { margin-left: 12px; font: 600 1.15rem "DM Sans", sans-serif; opacity: .75; }
+.retic-run-list li .retic-swatch { width: 18px; height: 18px; flex: 0 0 auto; }
+.retic-run-list li.next span { color: #1f6fa6; }
+.retic-run-list li.done, .retic-run-list li.skipped { color: var(--muted); }
+.retic-run-list li.done .retic-swatch, .retic-run-list li.skipped .retic-swatch { opacity: .35; }
+.retic-run-list li.skipped strong { text-decoration: line-through; }
+.retic-run-list li.now { min-height: 92px; color: white; background: #2f7fb8; }
+.retic-run-list li.now .retic-swatch { box-shadow: 0 0 0 3px rgba(255,255,255,.7); }
+.retic-run-actions { margin-top: 20px; display: flex; gap: 14px; }
+.retic-run-actions > button { flex: 1 1 0; }
+.retic-run-week { min-height: 56px; margin: 10px auto 0; padding: 0 22px; display: block; border: 0; border-radius: 16px; color: var(--muted); background: transparent; font-size: 1.2rem; font-weight: 800; cursor: pointer; }
+.retic-run-week:active { background: #f0eae0; }
+
 .retic-info-card .retic-edit-error { color: #b0473f; font-weight: 700; }
 
 @media (prefers-reduced-motion: reduce) {

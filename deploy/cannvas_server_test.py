@@ -69,8 +69,9 @@ def fake_states() -> list[dict]:
         {"entity_id": "input_text.retic_last_result", "state": "Skipped Tue 29 Sep, 6:00 AM: 4.1 mm of rain in the last 24 hours"},
         {"entity_id": "sensor.retic_rain_last_24h", "state": "0.2"},
         {"entity_id": "sensor.retic_rain_next_12h", "state": "1.5"},
+        {"entity_id": "sensor.retic_run", "state": "unknown"},
         {"entity_id": "sensor.retic_next_run", "state": "2026-10-01T22:00:00+00:00", "attributes": {
-            "every": 2, "mode": "smart", "start": "06:00", "skip_past_mm": 3, "skip_forecast_mm": 5,
+            "mode": "smart", "start": "06:00", "skip_past_mm": 3, "skip_forecast_mm": 5,
             "zones": [{"entity": "valve.retic_back_grass_right", "minutes": 15}, {"entity": "valve.not_retic", "minutes": 5}, {"entity": "valve.retic_front_grass", "minutes": 10}],
         }},
         {"entity_id": "sensor.retic_history", "state": "2026-09-29T06:00:00+08:00", "attributes": {"log": [
@@ -1059,7 +1060,7 @@ class CannvasServerTest(unittest.TestCase):
         {"entity": "valve.retic_front_grass", "minutes": 15},
     ]
 
-    def plan_states(self, *, short, ran, next_run, mode="smart", every=2, enabled="on", rain=None, credit=None, high=None, codes=False):
+    def plan_states(self, *, short, ran, next_run, mode="smart", week=None, enabled="on", rain=None, credit=None, high=None, codes=False):
         daily = {
             "time": self.RETIC_DAYS,
             "precipitation_sum": rain or self.RETIC_RAIN,
@@ -1070,7 +1071,7 @@ class CannvasServerTest(unittest.TestCase):
             daily["weather_code"] = [0] * (len(self.RETIC_DAYS) - 1) + [61]
         states = [
             {"entity_id": "input_boolean.retic_enabled", "state": enabled},
-            {"entity_id": "sensor.retic_next_run", "state": next_run, "attributes": {"start": "06:00", "zones": self.RETIC_ZONE_MAX, "every": every, "mode": mode}},
+            {"entity_id": "sensor.retic_next_run", "state": next_run, "attributes": {"start": "06:00", "zones": self.RETIC_ZONE_MAX, "week": week, "mode": mode}},
             {"entity_id": "sensor.retic_dryness", "state": "2026-12-20", "attributes": {"setup": self.RETIC_SETUP, "short": short, "credit": credit or {}}},
             {"entity_id": "sensor.retic_history", "state": "x", "attributes": {"log": [{"at": f"{day}T06:00:00+08:00", "result": "watered"} for day in ran]}},
             {"entity_id": "sensor.retic_weather", "state": "2026-12-21T00:30:05+00:00", "attributes": {"daily": daily, "hourly": {"time": [], "precipitation": []}}},
@@ -1188,11 +1189,38 @@ class CannvasServerTest(unittest.TestCase):
         self.assertEqual({day["reason"] for day in plan}, {"the retic is switched off"})
         self.assertEqual(sum(day["totalMinutes"] for day in plan), 0)
 
-    def test_retic_plan_for_manual_repeats_every_few_days(self) -> None:
-        by_id = self.plan_states(short={}, ran=["2026-12-21"], next_run="2026-12-22T22:00:00+00:00", mode="fixed", every=2)
+    @staticmethod
+    def set_week(**days):
+        """Seven days for Set days, off unless given as day=(start, front grass minutes)."""
+        names = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+        return [{"start": days.get(name, ("06:00", 0))[0], "on": name in days, "zones": [
+            {"entity": "valve.retic_back_grass_right", "minutes": 0},
+            {"entity": "valve.retic_front_grass", "minutes": days.get(name, ("06:00", 10))[1]},
+        ]} for name in names]
+
+    def test_retic_plan_for_set_days_follows_the_week(self) -> None:
+        week = self.set_week(mon=("20:00", 30), wed=("05:30", 45), thu=("19:00", 0))
+        by_id = self.plan_states(short={}, ran=["2026-12-21"], next_run="2026-12-22T21:30:00+00:00", mode="days", week=week)
         plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
-        self.assertEqual([day["totalMinutes"] for day in plan], [0, 65, 0])
-        self.assertEqual(plan[0]["reason"], "every 2 days")
+        self.assertEqual([(day["at"], day["totalMinutes"], day["reason"]) for day in plan], [
+            # Each day at its own start. Monday's has already run once.
+            ("2026-12-21T20:00:00+08:00", 0, "already watered"),
+            ("2026-12-22T06:00:00+08:00", 0, "Tuesday is switched off"),
+            ("2026-12-23T05:30:00+08:00", 45, None),
+            ("2026-12-24T19:00:00+08:00", 0, "Thursday is switched off"),
+        ])
+        self.assertEqual(plan[2]["zones"], [{"entityId": "valve.retic_front_grass", "minutes": 45}])
+        by_id["sensor.retic_overrides"] = {"entity_id": "sensor.retic_overrides", "state": "1", "attributes": {"days": {"2026-12-22": [{"entity": "valve.retic_front_grass", "minutes": 5}], "2026-12-23": "skip"}}}
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
+        self.assertEqual([day["totalMinutes"] for day in plan], [0, 5, 0, 0])
+        self.assertEqual(plan[2]["reason"], "skipped on Cannvas")
+        # A day that has run doesn't again, even with a one-off change still saved.
+        by_id["sensor.retic_overrides"]["attributes"]["days"] = {"2026-12-21": [{"entity": "valve.retic_front_grass", "minutes": 5}]}
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
+        self.assertEqual((plan[0]["totalMinutes"], plan[0]["override"]), (0, None))
+        by_id["sensor.retic_next_run"]["attributes"]["week"] = week[:6]
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
+        self.assertIn("hasn't sent the week", plan[-1]["reason"])
 
     def test_retic_plan_waits_for_the_history(self) -> None:
         by_id = self.plan_states(short={"valve.retic_back_grass_right": 9.0}, ran=[], next_run="2026-12-21T22:00:00+00:00")
@@ -1250,16 +1278,6 @@ class CannvasServerTest(unittest.TestCase):
         plan = self.plan_21_dec({"2026-12-22": [{"entity": "valve.retic_front_grass", "minutes": 5}]}, enabled="off")
         self.assertEqual({day["reason"] for day in plan}, {"the retic is switched off"})
         self.assertEqual({day["override"] for day in plan}, {None})
-
-    def test_retic_plan_manual_restarts_its_days_from_a_changed_morning(self) -> None:
-        by_id = self.plan_states(short={}, ran=["2026-12-21"], next_run="2026-12-22T22:00:00+00:00", mode="fixed", every=2)
-        by_id["sensor.retic_overrides"] = {"entity_id": "sensor.retic_overrides", "state": "1", "attributes": {"days": {"2026-12-22": [{"entity": "valve.retic_front_grass", "minutes": 5}]}}}
-        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
-        self.assertEqual([day["totalMinutes"] for day in plan], [5, 0, 65])
-        by_id["sensor.retic_overrides"]["attributes"]["days"] = {"2026-12-23": "skip"}
-        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
-        self.assertEqual([day["totalMinutes"] for day in plan], [0, 0, 0])
-        self.assertEqual(plan[1]["reason"], "skipped on Cannvas")
 
     def test_retic_plan_change_checks_dates_zones_and_minutes(self) -> None:
         plan = [{"date": "2026-12-22"}, {"date": "2026-12-23"}]
@@ -1417,55 +1435,85 @@ class CannvasServerTest(unittest.TestCase):
             self.assertEqual(response.status, 400, body)
         self.assertEqual(len(FakeUpstream.posts), 2)
 
-    def test_retic_schedule_saves_start_and_zones_in_order(self) -> None:
+    SENT_WEEK = [{"start": "20:00", "on": day in (2, 6), "zones": [
+        {"entityId": "valve.retic_front_grass", "minutes": 25}, {"entityId": "valve.retic_back_grass_right", "minutes": 45}]} for day in range(7)]
+    SAVED_WEEK = ";".join(f"{'' if day in (2, 6) else '-'}20:00/45,0,0,0,25" for day in range(7))
+    SENT_SCHEDULE = {"start": "05:30", "mode": "days", "level": "normal", "zones": [{"entityId": "valve.retic_front_grass", "minutes": 15}], "week": SENT_WEEK}
+
+    def test_retic_schedule_saves_the_week_then_the_mode(self) -> None:
         self.connect_home_assistant()
-        response, _ = self.post_json("/api/retic/schedule", {"start": "05:30", "everyDays": 3, "mode": "fixed", "level": "normal", "zones": [
-            {"entityId": "valve.retic_front_grass", "minutes": 5},
-            {"entityId": "valve.retic_back_grass_left", "minutes": 15},
-        ]})
+        response, _ = self.post_json("/api/retic/schedule", self.SENT_SCHEDULE)
         self.assertEqual(response.status, 200)
         self.assertEqual(FakeUpstream.posts, [
-            ("/api/services/input_text/set_value", {"entity_id": "input_text.retic_schedule", "value": "05:30;valve.retic_front_grass:5,valve.retic_back_grass_left:15;3;fixed;normal"}),
+            ("/api/services/input_text/set_value", {"entity_id": "input_text.retic_week", "value": self.SAVED_WEEK}),
+            ("/api/services/input_text/set_value", {"entity_id": "input_text.retic_schedule", "value": "05:30;valve.retic_front_grass:15;2;days;normal"}),
         ])
         self.assertEqual(self.retic()["startTimes"][0], "04:00")
         self.assertEqual(self.retic()["startTimes"][-1], "21:00")
 
     def test_retic_schedule_can_start_in_the_evening(self) -> None:
         self.connect_home_assistant()
-        rest = {"zones": [{"entityId": "valve.retic_front_grass", "minutes": 15}], "everyDays": 2, "mode": "smart", "level": "normal"}
         for start in ("18:00", "20:00", "21:00"):
-            response, _ = self.post_json("/api/retic/schedule", {"start": start, **rest})
+            response, _ = self.post_json("/api/retic/schedule", {**self.SENT_SCHEDULE, "start": start})
             self.assertEqual(response.status, 200, start)
-            self.assertEqual(FakeUpstream.posts[-1][1]["value"], f"{start};valve.retic_front_grass:15;2;smart;normal")
+            self.assertEqual(FakeUpstream.posts[-1][1]["value"], f"{start};valve.retic_front_grass:15;2;days;normal")
         # Too warm, or too late to finish at a sensible hour.
         for start in ("08:15", "17:45", "21:15"):
-            response, _ = self.post_json("/api/retic/schedule", {"start": start, **rest})
+            response, _ = self.post_json("/api/retic/schedule", {**self.SENT_SCHEDULE, "start": start})
             self.assertEqual(response.status, 400, start)
 
-    def test_retic_schedule_rejects_bad_starts_zones_and_minutes(self) -> None:
+    def test_retic_schedule_rejects_anything_unexpected(self) -> None:
         self.connect_home_assistant()
         zone = {"entityId": "valve.retic_front_grass", "minutes": 10}
-        rest = {"everyDays": 2, "mode": "smart", "level": "normal"}
-        for body in (
-            {"start": "05:30", "zones": [zone], "everyDays": 0, "mode": "smart", "level": "normal"},
-            {"start": "05:30", "zones": [zone], "everyDays": 8, "mode": "smart", "level": "normal"},
-            {"start": "05:30", "zones": [zone], "everyDays": "2", "mode": "smart", "level": "normal"},
-            {"start": "05:30", "zones": [zone], "everyDays": 2, "mode": "auto", "level": "normal"},
-            {"start": "05:30", "zones": [zone], "everyDays": 2, "mode": "smart", "level": "lush"},
-            {"start": "05:30", "zones": [zone]},
-            {"start": "05:30", "zones": [], **rest},
-            {"start": "12:00", "zones": [zone], **rest},
-            {"start": "05:31", "zones": [zone], **rest},
-            {"zones": [zone], **rest},
-            {"start": "05:30", "zones": [zone, {"entityId": "valve.retic_front_grass", "minutes": 5}], **rest},
-            {"start": "05:30", "zones": [{"entityId": "valve.retic_zone_6", "minutes": 5}], **rest},
-            {"start": "05:30", "zones": [{"entityId": "valve.retic_front_grass", "minutes": 20}], **rest},
-            {"start": "05:30", "zones": [{"entityId": "valve.retic_front_grass", "minutes": True}], **rest},
-            {"start": "05:30", "zones": ["valve.retic_front_grass:5"], **rest},
+        day = self.SENT_WEEK[0]
+        for change in (
+            {"mode": "fixed"}, {"mode": "auto"}, {"level": "lush"}, {"level": None}, {"zones": []}, {"start": "12:00"}, {"start": "05:31"}, {"start": None},
+            {"zones": [zone, {**zone, "minutes": 5}]},
+            {"zones": [{"entityId": "valve.retic_zone_6", "minutes": 5}]},
+            {"zones": [{**zone, "minutes": 20}]},
+            {"zones": [{**zone, "minutes": True}]},
+            {"zones": ["valve.retic_front_grass:5"]},
+            {"week": None},
+            {"week": self.SENT_WEEK[:6]},
+            {"week": [*self.SENT_WEEK[:6], "20:00"]},
+            *({"week": [*self.SENT_WEEK[:6], {**day, **bad}]} for bad in (
+                {"start": "12:00"}, {"start": "20:00;"}, {"on": 1}, {"on": None}, {"zones": None}, {"zones": [zone, zone]}, {"zones": ["x"]},
+                {"zones": [{**zone, "minutes": 46}]}, {"zones": [{**zone, "minutes": -1}]}, {"zones": [{**zone, "minutes": True}]}, {"zones": [{**zone, "minutes": "5"}]},
+                {"zones": [{"entityId": "light.kitchen", "minutes": 5}]})),
         ):
-            response, _ = self.post_json("/api/retic/schedule", body)
-            self.assertEqual(response.status, 400, body)
+            response, _ = self.post_json("/api/retic/schedule", {**self.SENT_SCHEDULE, **change})
+            self.assertEqual(response.status, 400, change)
         self.assertEqual(FakeUpstream.posts, [])
+
+    def test_retic_progress_and_skipping_a_part(self) -> None:
+        self.connect_home_assistant()
+        right, front = "valve.retic_back_grass_right", "valve.retic_front_grass"
+        steps = {"entity_id": "sensor.retic_run", "state": "2", "attributes": {"run": "a", "index": 1, "skipped": [right, "light.kitchen"],
+                 "steps": [{"entity": right, "minutes": 15}, {"entity": front, "minutes": 13}]}}
+        # Left over from the last run, so it isn't shown.
+        self.override_states(steps)
+        self.assertIsNone(self.retic()["schedule"]["progress"])
+        response, _ = self.post_json("/api/retic/skip", {"run": "a", "index": 1, "entityId": front})
+        self.assertEqual(response.status, 409)
+        self.override_states(steps, {"entity_id": "script.retic_run_schedule", "state": "on"})
+        self.assertEqual(self.retic()["schedule"]["progress"], {"run": "a", "index": 1, "skipped": [right],
+                         "steps": [{"entityId": right, "minutes": 15}, {"entityId": front, "minutes": 13}]})
+        for body, status in (({"run": "a", "index": 0, "entityId": right}, 409), ({"run": "a", "index": 2, "entityId": front}, 409), ({"run": "a", "index": 0, "entityId": front}, 409),
+                             ({"run": "b", "index": 1, "entityId": front}, 409), ({"run": "a", "entityId": front}, 400), ({"run": "a", "index": 1, "entityId": "light.kitchen"}, 400), ({}, 400)):
+            response, _ = self.post_json("/api/retic/skip", body)
+            self.assertEqual(response.status, status, body)
+        self.assertEqual(FakeUpstream.posts, [])
+        response, _ = self.post_json("/api/retic/skip", {"run": "a", "index": 1, "entityId": front})
+        self.assertEqual(response.status, 202)
+        skipped = ("/api/events/retic_skip_part", {"run": "a", "zone": front, "index": 1})
+        self.assertEqual(FakeUpstream.posts, [skipped])
+        # A zone's second go following straight on is the same part. Its turn after another zone isn't.
+        for between, status in ((front, 202), (right, 409)):
+            turns = {**steps, "attributes": {**steps["attributes"], "index": 2, "steps": [{"entity": zone, "minutes": 10} for zone in (front, between, front)]}}
+            self.override_states(turns, {"entity_id": "script.retic_run_schedule", "state": "on"})
+            response, _ = self.post_json("/api/retic/skip", {"run": "a", "index": 0, "entityId": front})
+            self.assertEqual(response.status, status)
+        self.assertEqual(len(FakeUpstream.posts), 2)
 
     def test_retic_run_is_refused_while_switched_off(self) -> None:
         self.connect_home_assistant()
@@ -1499,9 +1547,9 @@ class CannvasServerTest(unittest.TestCase):
         self.assertIs(value["enabled"], True)
         self.assertEqual(value["schedule"], {
             "nextRun": "2026-10-01T22:00:00+00:00",
-            "everyDays": 2,
             "mode": "smart",
             "level": "greener",
+            "week": None,
             "start": "06:00",
             "skipPastMm": 3,
             "skipForecastMm": 5,
@@ -1511,6 +1559,7 @@ class CannvasServerTest(unittest.TestCase):
                 {"entityId": "valve.retic_front_grass", "minutes": 10},
             ],
             "running": False,
+            "progress": None,
             "lastResult": "Skipped Tue 29 Sep, 6:00 AM: 4.1 mm of rain in the last 24 hours",
             "rainLast24h": 0.2,
             "rainNext12h": 1.5,
@@ -1530,7 +1579,6 @@ class CannvasServerTest(unittest.TestCase):
         value = self.retic()
         self.assertIsNone(value["enabled"])
         self.assertIsNone(value["schedule"]["nextRun"])
-        self.assertIsNone(value["schedule"]["everyDays"])
         self.assertIsNone(value["schedule"]["mode"])
 
     def test_retic_reports_how_dry_each_zone_is(self) -> None:
@@ -1566,7 +1614,7 @@ class CannvasServerTest(unittest.TestCase):
         self.assertEqual(FakeUpstream.posts, [
             ("/api/services/script/retic_queue", {"action": "stop"}),
             ("/api/services/script/turn_off", {"entity_id": ["script.retic_run_queue", "script.retic_run_schedule", "script.retic_run_zone"]}),
-            ("/api/services/script/turn_on", {"entity_id": "script.retic_close_all"}),
+            ("/api/services/script/turn_on", {"entity_id": "script.retic_close_all", "variables": {"watch": True}}),
         ])
 
     def car(self) -> dict:
