@@ -286,11 +286,11 @@ secret Home Assistant won't load its configuration.
   `script.retic_run_queue`, which runs each zone through `retic_run_zone` and
   takes it off the front when it's done. Tapping a waiting zone's minutes again
   takes it out. **Stop watering** empties the queue and closes every zone. Auto
-  skips a scheduled run if you're watering by hand. Set days and Manual
-  take over the queue when they start. Turning the master switch off clears it.
+  skips a scheduled run if you're watering by hand. Set days
+  takes over the queue when it starts. Turning the master switch off clears it.
   The queue starts empty after a restart.
 - **Schedule.** The cog next to the master switch (or **Change schedule** in
-  the info panel) picks one of three modes, and shows only that mode's
+  the info panel) picks one of two modes, and shows only that mode's
   settings:
   - **Auto** waters on Sundays, Wednesdays and Fridays. Sunday and
     Wednesday are the house's roster days and Friday is an extra. The days
@@ -304,19 +304,24 @@ secret Home Assistant won't load its configuration.
     one zone goes, any other at 70% of its trigger goes too. A day when
     nothing's needed after all isn't logged as a skip. `sensor.retic_next_run`
     predicts the day from the forecast, so the page can say when.
-  - **Set days** waters every few days, giving each zone what it's short.
-  - **Manual** waters every few days for the minutes picked, in the order
-    tapped, like the queue.
-  Auto and Set days have zone on/off switches and a level (Greener, Normal,
-  Saver) that moves the triggers 2 mm and the crop factors 15% either way.
-  Runs start between 4 and 8am or 6 and 9pm, in 15-minute steps, and the page
-  says morning or evening to match.
-  It's all saved in `input_text.retic_schedule`, like
+  - **Set days** lists the seven days. Each has a switch, and opens to its own
+    start time and minutes for each zone (0 to 45), which can be copied to
+    other days. It waters exactly that, however dry it is. A day whose run has
+    started doesn't run again, even if its start is moved later.
+  Auto has zone on/off switches and a level (Greener, Normal, Saver) that
+  moves the triggers 2 mm and the crop factors 15% either way. Runs start
+  between 4 and 8am or 6 and 9pm, in 15-minute steps, and the page says
+  morning or evening to match.
+  The mode and Auto's settings are saved in `input_text.retic_schedule`, like
   `06:00;valve.retic_back_grass_right:15,...;2;smart;normal`, and anything
-  unreadable falls back to 6am, all five zones, every 2 days, Auto and Normal.
-  In Set days and Manual, the next run is that many days after the last one
-  that watered (or was stopped after 5 minutes or more) or was skipped for
-  rain; any other skip (no rain data, switched off) tries again the next day.
+  unreadable falls back to 6am, all five zones, Auto and Normal. The week is
+  in `input_text.retic_week`, seven days from Monday like
+  `20:00/25,15,15,20,25;-20:00/...`, with a `-` for a day that's off.
+  Unreadable falls back to `default_week` in the package.
+- **While it waters.** `sensor.retic_run` follows a scheduled run's steps, and
+  the page lists what's done, on now and next in place of the chart. **Skip
+  this part** (`/api/retic/skip`) moves on to the next zone, and drops any
+  turns that zone had left.
 - **How dry each zone is.** `sensor.retic_dryness` keeps how many mm of water
   each zone is short. Each day takes away that day's evaporation (Open-Meteo's
   FAO ET0, which takes in heat, wind, humidity and sun) times the zone's crop
@@ -328,11 +333,12 @@ secret Home Assistant won't load its configuration.
   arrives, it also covers evaporation up to the time you watered, assuming
   water loss builds evenly from 6am to 6pm. Any surplus drains away.
   A day only counts once weather fetched after it ended has both its
-  numbers, so a forecast is never taken as what happened. Runs give each zone
+  numbers, so a forecast is never taken as what happened. Auto gives each zone
   what it's short less the rain since midnight, plus the evaporation since 6am
   that day, up to 45 minutes, and a zone needing under 3 minutes waits. Each
-  pass is at most 15 minutes, so longer ones run in even passes, every zone's
-  first before any second, which lets the water soak in. Each zone's trigger (7 mm,
+  pass is at most 15 minutes, so longer ones run in even passes: with Auto, every
+  zone's first before any second, which lets the water soak in, and with Set
+  days, one zone at a time. Each zone's trigger (7 mm,
   about what a lawn's roots reach in sand) is kept under what 45 minutes puts
   back, or it could never catch up. The crop factors (0.7 lawn, 0.5 beds, but 0.7 for the front
   beds, which has two lawn heads on it) and
@@ -343,8 +349,8 @@ secret Home Assistant won't load its configuration.
   average depth in mm by 15.
 - **Skips.** Every mode skips when the controller's dial is off RUN (it would
   take the run but not water), the rain sensor is wet or there's no rain
-  data. Set days and Manual also skip when 5 mm or more is forecast for the
-  next 12 hours, and Manual when 3 mm or more fell in the last 24. What
+  data. Set days also skips when 3 mm or more fell in the last 24 hours, or
+  5 mm or more is forecast for the next 12. What
   happened goes in `input_text.retic_last_result`.
 - **History.** Each scheduled run (watered, skipped with the reason, or stopped
   early) fires a `retic_schedule_result` event, and `sensor.retic_history`
@@ -374,8 +380,8 @@ zone reports closed.
 The server only accepts those five zones and those three durations, through
 `/api/retic/run` (queue a zone), `/api/retic/queue` (take one out, or clear)
 and `/api/retic/stop`, and refuses runs while the retic is switched off.
-`/api/retic/schedule` saves the schedule, checking each zone, duration and
-start time. `/api/retic/enabled` only changes the master switch. The
+`/api/retic/schedule` saves the mode and the week, checking each zone, duration
+and start time. `/api/retic/enabled` only changes the master switch. The
 generic Home controls action refuses anything named `retic_`, and Home controls
 doesn't list those entities. Voice commands can't switch them either.
 
