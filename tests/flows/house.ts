@@ -3,6 +3,7 @@
 // a real light, open a valve or charge the car. Taps change this state the
 // way Home Assistant would, and switches on it (homeAssistantDown, hold,
 // failNext...) make the awkward cases happen on demand.
+import { readFileSync } from "node:fs";
 import type { Page, Request, Route } from "@playwright/test";
 import type { AirconStatus } from "../../src/lib/aircon";
 import type { AirconPower } from "../../src/lib/airconPower";
@@ -32,6 +33,8 @@ const NEEDS_HOME_ASSISTANT = /^\/api\/(home-assistant\/(status|entity|action)|li
 
 // A tile for Leaflet maps and a stand-in for Yr's forecast picture.
 const GREY_PIXEL = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mN48uTJfwAJTAPrz9kXJAAAAABJRU5ErkJggg==", "base64");
+// A third of a second of plain blue, standing in for every video on Bruce.
+const CLIP = readFileSync(new URL("./fixtures/clip.webm", import.meta.url));
 const FORECAST_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 780 260"><rect width="780" height="260" fill="#f6f8fb"/><path d="M20 180 C140 120 240 90 360 110 S600 190 760 120" fill="none" stroke="#d6453d" stroke-width="5"/><text x="390" y="240" font-family="sans-serif" font-size="22" fill="#6b7280" text-anchor="middle">Forecast (flow test stand-in)</text></svg>`;
 
 export class FakeHouse {
@@ -49,6 +52,12 @@ export class FakeHouse {
   retic: ReticStatus = retic();
   solar: SolarStatus = solar();
   network: NetworkStatus = network();
+  /** Videos on Bruce, as paths under /videos/. None shows the home screen's photo-free state. */
+  videos: string[] = [];
+  /** Bruce stops answering, as the Pi's proxy reports it. */
+  videosDown = false;
+  /** Every clip the kiosk asked for, in order. Clips load one ahead of the one playing. */
+  readonly videoRequests: string[] = [];
   /** Every POST, in order, for checking what the kiosk sent. */
   readonly posts: Array<{ path: string; body: Body }> = [];
   /** Paths nothing here answers. Each flow checks this stays empty. */
@@ -97,16 +106,24 @@ export class FakeHouse {
     const request = route.request();
     const url = new URL(request.url());
     if (!url.pathname.startsWith("/api/") && !url.pathname.startsWith("/videos")) return this.outside(route, url);
-    if (url.pathname.startsWith("/videos")) {
-      // Bruce's video listing, with nothing in it: the home screen shows its photo-free state.
-      return route.fulfill({ status: 200, contentType: "text/html", body: "<html><body><h1>Index of /videos/</h1></body></html>" });
-    }
+    if (url.pathname.startsWith("/videos")) return this.video(route, decodeURIComponent(url.pathname).replace("/videos/", ""));
     const reply = await this.reply(request, url);
     await route.fulfill({
       status: reply.status,
       contentType: reply.contentType ?? (reply.json === undefined ? "text/plain" : "application/json"),
       body: reply.json === undefined ? reply.text ?? "" : JSON.stringify(reply.json),
     });
+  }
+
+  private video(route: Route, path: string) {
+    const isFolder = path === "" || path.endsWith("/");
+    if (!isFolder) this.videoRequests.push(path);
+    if (this.videosDown) return route.fulfill({ status: 503, contentType: "text/plain", body: "Bruce video service is unavailable" });
+    if (!isFolder) return route.fulfill({ status: 200, contentType: "video/webm", body: CLIP });
+    // What's directly in this folder: a file, or the next folder down with its slash.
+    const entries = new Set(this.videos.filter((video) => video.startsWith(path)).map((video) => /^[^/]+\/?/.exec(video.slice(path.length))?.[0] ?? ""));
+    const links = [...entries].map((entry) => `<li><a href="${encodeURIComponent(entry).replace("%2F", "/")}">${entry}</a></li>`);
+    return route.fulfill({ status: 200, contentType: "text/html", body: `<title>Cannvas videos</title><ul>${links.join("")}</ul>` });
   }
 
   private outside(route: Route, url: URL) {
