@@ -1276,6 +1276,9 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
         auto_zones = chosen
         override = None
         changed = overrides.get(day.isoformat()) if upcoming and enabled is not False else None
+        # Set days waters a day once, even if its start moved after the run.
+        if mode == "days" and run_days and day in run_days:
+            changed = None
         if changed == "skip":
             chosen, reason, override = [], RETIC_SKIPPED_HERE, "skip"
         elif changed:
@@ -2748,11 +2751,18 @@ class CannvasHandler(SimpleHTTPRequestHandler):
             body = self.read_json()
             entity_id = retic_zone(body)
             progress = retic_status(config)["schedule"]["progress"]
-            # The page can be a few seconds behind, so never skip what came next.
-            if progress is None or progress["run"] != body.get("run") or progress["steps"][progress["index"]]["entityId"] != entity_id:
+            index = body.get("index")
+            if type(index) is not int or index < 0:
+                raise ValueError("Expected the step to skip")
+            # The page can be a few seconds behind, so never skip what came
+            # next, which can be a later turn of the same zone. A turn that
+            # followed straight on is still the same part.
+            if progress is None or progress["run"] != body.get("run") or index > progress["index"] or any(
+                step["entityId"] != entity_id for step in progress["steps"][index:progress["index"] + 1]
+            ):
                 self.send_json(409, {"error": "That part has already finished"})
                 return
-            home_assistant_request(config, RETIC_SKIP_EVENT, {"run": progress["run"], "zone": entity_id})
+            home_assistant_request(config, RETIC_SKIP_EVENT, {"run": progress["run"], "zone": entity_id, "index": progress["index"]})
             invalidate_retic_runs_cache()
             self.send_json(202, {"ok": True})
         except ValueError as error:

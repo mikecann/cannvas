@@ -1214,6 +1214,10 @@ class CannvasServerTest(unittest.TestCase):
         plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
         self.assertEqual([day["totalMinutes"] for day in plan], [0, 5, 0, 0])
         self.assertEqual(plan[2]["reason"], "skipped on Cannvas")
+        # A day that has run doesn't again, even with a one-off change still saved.
+        by_id["sensor.retic_overrides"]["attributes"]["days"] = {"2026-12-21": [{"entity": "valve.retic_front_grass", "minutes": 5}]}
+        plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
+        self.assertEqual((plan[0]["totalMinutes"], plan[0]["override"]), (0, None))
         by_id["sensor.retic_next_run"]["attributes"]["week"] = week[:6]
         plan = self.module.retic_plan(by_id, datetime.fromisoformat("2026-12-21T10:00:00+08:00"))
         self.assertIn("hasn't sent the week", plan[-1]["reason"])
@@ -1489,18 +1493,27 @@ class CannvasServerTest(unittest.TestCase):
         # Left over from the last run, so it isn't shown.
         self.override_states(steps)
         self.assertIsNone(self.retic()["schedule"]["progress"])
-        response, _ = self.post_json("/api/retic/skip", {"run": "a", "entityId": front})
+        response, _ = self.post_json("/api/retic/skip", {"run": "a", "index": 1, "entityId": front})
         self.assertEqual(response.status, 409)
         self.override_states(steps, {"entity_id": "script.retic_run_schedule", "state": "on"})
         self.assertEqual(self.retic()["schedule"]["progress"], {"run": "a", "index": 1, "skipped": [right],
                          "steps": [{"entityId": right, "minutes": 15}, {"entityId": front, "minutes": 13}]})
-        for body, status in (({"run": "a", "entityId": right}, 409), ({"run": "b", "entityId": front}, 409), ({"run": "a", "entityId": "light.kitchen"}, 400), ({}, 400)):
+        for body, status in (({"run": "a", "index": 0, "entityId": right}, 409), ({"run": "a", "index": 2, "entityId": front}, 409), ({"run": "a", "index": 0, "entityId": front}, 409),
+                             ({"run": "b", "index": 1, "entityId": front}, 409), ({"run": "a", "entityId": front}, 400), ({"run": "a", "index": 1, "entityId": "light.kitchen"}, 400), ({}, 400)):
             response, _ = self.post_json("/api/retic/skip", body)
             self.assertEqual(response.status, status, body)
         self.assertEqual(FakeUpstream.posts, [])
-        response, _ = self.post_json("/api/retic/skip", {"run": "a", "entityId": front})
+        response, _ = self.post_json("/api/retic/skip", {"run": "a", "index": 1, "entityId": front})
         self.assertEqual(response.status, 202)
-        self.assertEqual(FakeUpstream.posts, [("/api/events/retic_skip_part", {"run": "a", "zone": front})])
+        skipped = ("/api/events/retic_skip_part", {"run": "a", "zone": front, "index": 1})
+        self.assertEqual(FakeUpstream.posts, [skipped])
+        # A zone's second go following straight on is the same part. Its turn after another zone isn't.
+        for between, status in ((front, 202), (right, 409)):
+            turns = {**steps, "attributes": {**steps["attributes"], "index": 2, "steps": [{"entity": zone, "minutes": 10} for zone in (front, between, front)]}}
+            self.override_states(turns, {"entity_id": "script.retic_run_schedule", "state": "on"})
+            response, _ = self.post_json("/api/retic/skip", {"run": "a", "index": 0, "entityId": front})
+            self.assertEqual(response.status, status)
+        self.assertEqual(len(FakeUpstream.posts), 2)
 
     def test_retic_run_is_refused_while_switched_off(self) -> None:
         self.connect_home_assistant()

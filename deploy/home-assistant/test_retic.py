@@ -383,16 +383,15 @@ class LongRunTest(unittest.TestCase):
     def test_skipping_a_part(self):
         garden = Garden()
         sensor = PACKAGE["template"][6]
-        run = SimpleNamespace(state="unknown", attributes=SimpleNamespace())
+        garden.env.globals["states"].sensor.retic_run = SimpleNamespace(attributes={})
         def fire(kind, **data):
-            context = dict(trigger=SimpleNamespace(id=kind, event=SimpleNamespace(data=SimpleNamespace(**data))), this=run)
+            context = dict(trigger=SimpleNamespace(id=kind, event=SimpleNamespace(data=SimpleNamespace(**data))))
             context["current"] = garden.render_value(sensor["variables"]["current"], context)
             values = {key: garden.render_value(value, context) for key, value in sensor["sensor"][0]["attributes"].items()}
-            run.attributes = SimpleNamespace(**values)
             garden.env.globals["states"].sensor.retic_run = SimpleNamespace(attributes=values)
             return values
         steps = [dict(entity=BACK, minutes=8), dict(entity=FRONT, minutes=8), dict(entity=BACK, minutes=8)]
-        self.assertEqual(fire("skip", run="a", zone=BACK)["skipped"], [])
+        self.assertEqual(fire("skip", run="a", zone=BACK, index=0)["skipped"], [])
         fire("progress", run="a", steps=steps, index=0)
         loop = next(step for step in PACKAGE["script"]["retic_run_schedule"]["sequence"] if "repeat" in step)["repeat"]["sequence"]
         wait = next(step["wait_template"] for step in PACKAGE["script"]["retic_run_zone"]["sequence"] if "wait_template" in step)
@@ -400,9 +399,11 @@ class LongRunTest(unittest.TestCase):
             return garden.render_value(loop[2]["if"][0]["value_template"], dict(run_id=run_id, repeat=SimpleNamespace(item=SimpleNamespace(entity=zone))))
         self.assertTrue(waters("a", BACK))
         # A skip meant for another run does nothing.
-        self.assertEqual(fire("skip", run="b", zone=BACK)["skipped"], [])
-        self.assertEqual(fire("skip", run="a", zone=BACK)["skipped"], [BACK])
-        self.assertEqual(fire("skip", run="a", zone=BACK)["skipped"], [BACK])
+        self.assertEqual(fire("skip", run="b", zone=BACK, index=0)["skipped"], [])
+        # Nor does one for a step it has moved on from.
+        self.assertEqual(fire("skip", run="a", zone=BACK, index=2)["skipped"], [])
+        self.assertEqual(fire("skip", run="a", zone=BACK, index=0)["skipped"], [BACK])
+        self.assertEqual(fire("skip", run="a", zone=BACK, index=0)["skipped"], [BACK])
         self.assertTrue(garden.render_value(wait, dict(zone=BACK, run="a")))
         self.assertFalse(garden.render_value(wait, dict(zone=FRONT, run="a")))
         # By hand, or in the next run, the same zone waters in full.
@@ -421,7 +422,7 @@ WATERING = PACKAGE["automation"][0]
 class OverrideTest(unittest.TestCase):
     def change(self, garden, **data):
         trigger = SimpleNamespace(id="change", event=SimpleNamespace(data=data))
-        context = dict(trigger=trigger, this=garden.overrides)
+        context = dict(trigger=trigger)  # Home Assistant gives a block's variables no `this`.
         days = garden.render_value(OVERRIDES["variables"]["days"], context)
         garden.overrides.attributes["days"] = days
         return days
@@ -484,6 +485,9 @@ class OverrideTest(unittest.TestCase):
         for result in ("watering", "stopped", "watered"):
             garden.log[-1]["result"] = result
             self.assertEqual(garden.predict_next(), "2026-12-17T06:15:00+08:00")
+        # Not even as a one-off change.
+        self.change(garden, date="2026-12-15", action="set", zones=[dict(entity=FRONT, minutes=5)])
+        self.assertEqual(garden.predict_next(), "2026-12-17T06:15:00+08:00")
         # Friday is off and Saturday has no minutes, so after Thursday it's Tuesday.
         self.change(garden, date="2026-12-17", action="skip")
         self.assertEqual(garden.predict_next(), "2026-12-22T20:30:00+08:00")

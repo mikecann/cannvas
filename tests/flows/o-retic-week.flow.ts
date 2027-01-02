@@ -89,7 +89,7 @@ flow("O", "Setting the retic day by day, and watching it run", async ({ page, st
   await step("O-07-skipping", "Skipping a part", "It says it's moving on, and can't be pressed twice.", async () => {
     await expect(list.locator("[aria-current=step]")).toContainText("Moving on…");
     await expect(page.getByRole("button", { name: "Skip this part" })).toBeDisabled();
-    expect(house.sent("/api/retic/skip")).toEqual([{ run: "a", entityId: "valve.retic_back_grass_left" }]);
+    expect(house.sent("/api/retic/skip")).toEqual([{ run: "a", index: 2, entityId: "valve.retic_back_grass_left" }]);
   });
 
   at(3);

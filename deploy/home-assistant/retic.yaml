@@ -527,9 +527,10 @@ template:
             {% set at = today_at(day.start) + timedelta(days=offset) %}
             {% set changed = overrides.get(date.isoformat()) %}
             {% if ns.next is none and at + timedelta(minutes=5) > now() %}
-              {% if changed is not none and changed is not string %}
+              {% if date.isoformat() in ns.ran %}
+              {% elif changed is not none and changed is not string %}
                 {% set ns.next = at %}
-              {% elif changed != 'skip' and date.month not in off_months and date.isoformat() not in ns.ran
+              {% elif changed != 'skip' and date.month not in off_months
                       and day.on and day.zones | map(attribute='minutes') | sum > 0 %}
                 {% set ns.next = at %}
               {% endif %}
@@ -609,7 +610,9 @@ template:
     variables:
       days: >
         {% set today = now().date().isoformat() %}
-        {% set old = this.attributes.days if this is defined and this.attributes is defined and this.attributes.days is mapping else {} %}
+        {# `this` isn't there in a block's variables, only in its sensors. #}
+        {% set old = state_attr('sensor.retic_overrides', 'days') %}
+        {% set old = old if old is mapping else {} %}
         {% set ns = namespace(out={}) %}
         {% set data = trigger.event.data if trigger.id == 'change' else {} %}
         {% set date = data.date | default('') | string %}
@@ -643,7 +646,7 @@ template:
 
   # The scheduled run under way, for Cannvas's list of what's done, on now and
   # next. retic_run_schedule fires retic_run_progress as each step starts.
-  # Cannvas fires retic_skip_part with {run, zone} to move on from a zone,
+  # Cannvas fires retic_skip_part with {run, zone, index} to move on from a zone,
   # which retic_run_zone and the schedule's loop act on. It keeps the last
   # run's steps afterwards, so only read it while the schedule script is on.
   - triggers:
@@ -656,12 +659,13 @@ template:
     variables:
       current: >-
         {% set data = trigger.event.data %}
-        {% set old = this.attributes if this is defined and this.attributes is defined and this.attributes.run is defined else {} %}
+        {# `this` isn't there in a block's variables, only in its sensors. #}
+        {% set old = states.sensor.retic_run.attributes if states.sensor.retic_run is defined and states.sensor.retic_run is not none else {} %}
         {% set skipped = old.skipped if old.skipped is defined and old.skipped is not string and old.skipped is iterable else [] %}
         {% if trigger.id == 'progress' %}
           {{ {'run': data.run, 'steps': data.steps, 'index': data.index | int(0), 'skipped': skipped if old.run is defined and old.run == data.run else []} }}
         {% else %}
-          {% set same = old.run is defined and old.run == data.run and data.zone not in skipped %}
+          {% set same = old.run is defined and old.run == data.run and old.index == data.index | int(-1) and data.zone not in skipped %}
           {{ {'run': old.run | default(''), 'steps': old.steps | default([]), 'index': old.index | default(0), 'skipped': skipped + ([data.zone] if same else [])} }}
         {% endif %}
     sensor:
@@ -1016,7 +1020,7 @@ script:
                   event_data:
                     run: "{{ run_id }}"
                     steps: "{{ passes }}"
-                    index: "{{ repeat.index0 }}"
+                    index: "{{ repeat.index - 1 }}"
                 # The same zone again: wait over 15 seconds, so Cannvas counts two runs.
                 - if:
                     - condition: template
@@ -1053,8 +1057,10 @@ script:
               # retic_run_zone quietly gives up on a zone it can't read, so a run
               # that ended well short of its planned time didn't water everything.
               # Skipping a zone on Cannvas shortens a run without stopping it.
-              skipped_any: "{{ state_attr('sensor.retic_run', 'run') == run_id and (state_attr('sensor.retic_run', 'skipped') or []) | length > 0 }}"
-              complete: "{{ skipped_any or minutes >= planned - 2 }}"
+              # Zones skipped on Cannvas don't count against it.
+              dropped: "{{ (state_attr('sensor.retic_run', 'skipped') or []) if state_attr('sensor.retic_run', 'run') == run_id else [] }}"
+              needed: "{{ passes | rejectattr('entity', 'in', dropped) | map(attribute='minutes') | map('int', 0) | sum }}"
+              complete: "{{ minutes >= needed - 2 }}"
           # The log first: it's what Retic schedule stopped checks, so a run
           # cut off between these two steps is still recorded right.
           - event: retic_schedule_result
@@ -1266,6 +1272,12 @@ automation:
       - condition: template
         value_template: >
           {{ changed or override == 'skip' or mode != 'smart' or (auto_from is not none and now().date().isoformat() >= auto_from) }}
+      # Set days can be changed on Cannvas while the weather refreshes. If
+      # today's start moved, leave it for the new time.
+      - condition: template
+        value_template: >
+          {% set day = (state_attr('sensor.retic_next_run', 'week') or [])[now().weekday()] | default(none) %}
+          {{ mode != 'days' or day is not mapping or (as_datetime(started) - today_at(day.start)).total_seconds() | abs < 300 }}
       # Auto checks every morning it expects to water. When the morning's
       # numbers say nothing needs it after all, that isn't logged as a skip,
       # so the history only shows real decisions.

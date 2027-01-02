@@ -190,9 +190,9 @@ export function ReticApp() {
   }
 
   /** Moves the scheduled run on to its next part. Resolves false when that didn't work. */
-  async function skipPart(run: string, entityId: string) {
+  async function skipPart(run: string, index: number, entityId: string) {
     setError(null);
-    const sent = await post("/api/retic/skip", { run, entityId });
+    const sent = await post("/api/retic/skip", { run, index, entityId });
     timers.current.push(...REFRESH_AFTER_MS.map((delay) => window.setTimeout(() => void refresh(), delay)));
     await refresh();
     return sent;
@@ -364,7 +364,7 @@ function AnswerCard({ retic, rain, chartDays, pager, switchPending, onSwitch, on
   runList: ReticRunRow[] | null;
   stopping: boolean;
   onStop: () => void;
-  onSkip: (run: string, entityId: string) => Promise<boolean>;
+  onSkip: (run: string, index: number, entityId: string) => Promise<boolean>;
 }) {
   const [showingWeek, setShowingWeek] = useState(false);
   const progress = retic.schedule?.progress ?? null;
@@ -416,7 +416,7 @@ function RunList({ rows, progress, names, showingWeek, onToggleWeek, stopping, o
   onToggleWeek: () => void;
   stopping: boolean;
   onStop: () => void;
-  onSkip: (run: string, entityId: string) => Promise<boolean>;
+  onSkip: (run: string, index: number, entityId: string) => Promise<boolean>;
 }) {
   // Until the next part starts, which remounts this, or it's clear it hasn't worked.
   const [asked, setAsked] = useState(false);
@@ -432,7 +432,7 @@ function RunList({ rows, progress, names, showingWeek, onToggleWeek, stopping, o
   async function skip() {
     if (!current) return;
     setAsked(true);
-    if (!await onSkip(progress.run, current.entityId)) setAsked(false);
+    if (!await onSkip(progress.run, progress.index, current.entityId)) setAsked(false);
   }
 
   function describeRow({ state, minutesLeft, startsAt }: ReticRunRow): string {
