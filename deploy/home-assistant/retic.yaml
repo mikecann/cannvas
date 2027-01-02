@@ -751,6 +751,9 @@ script:
       - repeat:
           sequence:
             - action: valve.open_valve
+              # An error here mustn't end a scheduled run, or leave out the
+              # close below: the controller may have opened it anyway.
+              continue_on_error: true
               target:
                 entity_id: "{{ zone }}"
             - delay:
@@ -766,6 +769,7 @@ script:
             value_template: "{{ not is_state(zone, 'open') }}"
         then:
           - action: valve.close_valve
+            continue_on_error: true
             target:
               entity_id: "{{ zone }}"
           # Give a late open time to show, then close until it sticks.
