@@ -31,6 +31,8 @@ class Garden:
         self.weather = SimpleNamespace(state=self.now.isoformat(), attributes=dict(daily=self.daily))
         self.dry = SimpleNamespace(state="2026-12-14", attributes=dict(short={FRONT: 3.8, BACK: 3.8}))
         self.history_state = "empty"
+        # Round rates for the sums below, so tuning the real ones doesn't move them.
+        self.rates = {FRONT: 0.7, BACK: 1.0}
 
         def states(key):
             return {"sensor.retic_dryness": self.dry.state, "sensor.retic_history": self.history_state,
@@ -65,6 +67,8 @@ class Garden:
         context = dict(trigger=trigger, this=previous)
         for key, value in block["variables"].items():
             context[key] = self.render_value(value, context)
+            if key == "base_setup":
+                context[key] = {zone: dict(setup, rate=self.rates.get(zone, setup["rate"])) for zone, setup in value.items()}
         sensor = block["sensor"][0]
         return SimpleNamespace(state=self.render_value(sensor["state"], context),
             attributes={key: self.render_value(value, context) for key, value in sensor["attributes"].items()})
@@ -272,6 +276,108 @@ class ReticTest(unittest.TestCase):
         self.assertTrue(garden.predict_next().startswith("2026-12-18"))
 
 
+class LongRunTest(unittest.TestCase):
+    def test_lawn_rates_are_the_ones_chosen(self):
+        rates = {zone: DRY["variables"]["base_setup"][zone]["rate"] for zone in (FRONT, BACK)}
+        self.assertEqual(rates, {FRONT: 0.5, BACK: 0.8})
+
+    def test_rain_pays_for_the_days_loss_first(self):
+        garden = Garden()
+        garden.now = garden.now.replace(day=16, hour=19)
+        garden.weather.state = garden.now.isoformat()
+        garden.dry.state = "2026-12-15"
+        garden.dry.attributes.update(short={FRONT: 2}, credit={}, setup={FRONT: dict(crop=0.8, rate=0.5, trigger=5)})
+        garden.daily["precipitation_sum"] = [0, 6, 0]
+        garden.weather.attributes["hourly"] = dict(time=["2026-12-16T10:00"], precipitation=[6])
+        block = dict(NEXT, variables=dict(NEXT["variables"], start="20:00"))
+        self.assertFalse(str(garden.render_sensor(block, None, None).state).startswith("2026-12-16"))
+        garden.daily["precipitation_sum"] = [0, 0, 0]
+        garden.weather.attributes["hourly"] = dict(time=[], precipitation=[])
+        self.assertTrue(garden.render_sensor(block, None, None).state.startswith("2026-12-16"))
+        # Rain forecast after the start is left to the run to weigh up.
+        garden.daily["precipitation_sum"] = [0, 6, 0]
+        garden.weather.attributes["hourly"] = dict(time=["2026-12-16T22:00"], precipitation=[6], precipitation_probability=[25])
+        self.assertTrue(garden.render_sensor(block, None, None).state.startswith("2026-12-16"))
+
+    def decide(self, garden, **context):
+        variables = next(a["variables"] for a in PACKAGE["automation"][0]["actions"] if "decision" in a.get("variables", {}))
+        garden.env.globals["states"].sensor.retic_next_run.attributes["zones"] = [dict(entity=zone, minutes=15) for zone in (BACK, FRONT)]
+        values = dict(mode="smart", rain_today=0, rain_coming=0, today_weather=dict(et=8, max=30), **context)
+        return {zone["entity"]: zone["minutes"] for zone in garden.render_value(variables["decision"], values)["plan"]}
+
+    def test_evening_run_adds_what_the_day_took(self):
+        garden = Garden()
+        garden.now = garden.now.replace(hour=6, minute=0)
+        garden.dry.attributes.update(short={FRONT: 10, BACK: 10}, credit={}, setup={
+            FRONT: dict(crop=0.8, rate=0.5, trigger=5), BACK: dict(crop=0.8, rate=0.8, trigger=5)})
+        self.assertEqual(self.decide(garden), {BACK: 13, FRONT: 20})
+        garden.now = garden.now.replace(hour=20)
+        self.assertEqual(self.decide(garden), {BACK: 21, FRONT: 33})
+        # Water already given today counts against today's loss.
+        garden.dry.attributes["credit"] = {FRONT: 6.4}
+        self.assertEqual(self.decide(garden)[FRONT], 20)
+        garden.dry.attributes["short"] = {FRONT: 40, BACK: 0}
+        self.assertEqual(self.decide(garden)[FRONT], 45)
+
+    def test_other_zones_are_seen_whatever_their_state(self):
+        # Variables come back as text and only plain values survive, like in Home Assistant.
+        garden = Garden()
+        sequence = PACKAGE["script"]["retic_run_zone"]["sequence"]
+        garden.env.globals["states"].valve = [SimpleNamespace(entity_id=zone, state=state) for zone, state in (
+            (FRONT, "open"), (BACK, "open"), ("valve.retic_zone_6", "closing"), ("valve.retic_zone_7", "unavailable"),
+            ("valve.retic_zone_8", "opening"), ("valve.retic_front_garden_beds", "unknown"), ("valve.retic_back_flower_beds", "closed"), ("valve.other", "open"))]
+        context = dict(zone=FRONT, minutes=10)
+        for key, value in sequence[0]["variables"].items():
+            context[key] = garden.render_value(value, context)
+        self.assertEqual(context["others"], [BACK, "valve.retic_zone_6", "valve.retic_zone_8"])
+        self.assertEqual(context["unknown_others"], ["valve.retic_zone_7", "valve.retic_front_garden_beds"])
+        closing = next(step for step in sequence if "if" in step and {"action": "script.retic_close_all"} in step["then"])
+        self.assertIn("stop", closing["then"][1]["then"][0])
+
+    def test_a_stuck_valve_stops_the_run(self):
+        garden = Garden()
+        loop = next(step for step in PACKAGE["script"]["retic_run_schedule"]["sequence"] if "repeat" in step)["repeat"]["sequence"]
+        check, again = loop[1], loop[2]
+        retry, stop = check["then"][2]["repeat"], check["then"][3]
+        self.assertEqual(retry["sequence"], [{"action": "script.retic_close_all"}])
+        self.assertIn("stop", stop["then"][0])
+        for state, stuck in (("closed", False), ("open", True), ("closing", True), ("unavailable", True)):
+            garden.env.globals["states"].valve = [SimpleNamespace(entity_id=BACK, state=state), SimpleNamespace(entity_id="valve.other", state="open")]
+            self.assertEqual(garden.render_value(stop["if"][0]["value_template"], {}), stuck)
+            self.assertEqual(garden.render_value(retry["while"][0]["value_template"], dict(repeat=SimpleNamespace(index=1))), stuck)
+            self.assertFalse(garden.render_value(retry["while"][0]["value_template"], dict(repeat=SimpleNamespace(index=5))))
+        # The last pass gets the same check before the run is logged as watered.
+        steps = PACKAGE["script"]["retic_run_schedule"]["sequence"]
+        last = steps[steps.index({"action": "script.retic_close_all"}) + 1]
+        self.assertEqual(last, stop)
+        self.assertGreater(again["then"][0]["delay"]["seconds"], 15)
+        passes = [dict(entity=BACK), dict(entity=FRONT), dict(entity=FRONT)]
+        self.assertEqual([garden.render_value(again["if"][0]["value_template"], dict(passes=passes, repeat=SimpleNamespace(index=i + 1, item=SimpleNamespace(entity=item["entity"]))))
+                          for i, item in enumerate(passes)], [False, False, True])
+
+    def test_finish_time_counts_the_waits(self):
+        garden = Garden()
+        sequence = PACKAGE["script"]["retic_run_schedule"]["sequence"]
+        event = next(step for block in sequence if "then" in block for step in block["then"] if step.get("event_data", {}).get("result") == "watering")
+        started = (garden.now - timedelta(seconds=30)).isoformat()
+        passes = [dict(entity=FRONT), dict(entity=FRONT), dict(entity=FRONT)]
+        self.assertEqual(garden.render_value(event["event_data"]["planned"], dict(started=started, planned=45, passes=passes)), 47)
+
+    def test_long_zones_run_in_passes(self):
+        garden = Garden()
+        template = PACKAGE["script"]["retic_run_schedule"]["sequence"][0]["variables"]["passes"]
+        def passes(*plan):
+            result = garden.render_value(template, dict(plan=[dict(entity=zone, minutes=minutes) for zone, minutes in plan]))
+            return [(item["entity"], item["minutes"]) for item in result]
+        self.assertEqual(passes((BACK, 16), (FRONT, 40)), [(BACK, 8), (FRONT, 14), (BACK, 8), (FRONT, 13), (FRONT, 13)])
+        for minutes in range(1, 46):
+            runs = [length for _, length in passes((FRONT, minutes))]
+            self.assertEqual(sum(runs), minutes)
+            self.assertLessEqual(max(runs), 15)
+            self.assertGreaterEqual(min(runs), min(minutes, 8))
+        self.assertEqual(passes(), [])
+
+
 OVERRIDES = PACKAGE["template"][5]
 WATERING = PACKAGE["automation"][0]
 
@@ -296,9 +402,9 @@ class OverrideTest(unittest.TestCase):
     def test_overrides_set_skip_clear_and_expire(self):
         garden = Garden()
         days = self.change(garden, date="2026-12-16", action="set", zones=[
-            dict(entity=FRONT, minutes=20), dict(entity=BACK, minutes=0), dict(entity="light.kitchen", minutes=5),
+            dict(entity=FRONT, minutes=46), dict(entity=BACK, minutes=0), dict(entity="light.kitchen", minutes=5),
             dict(entity=FRONT, minutes=3), dict(entity=BACK, minutes="7")])
-        # Over 15 and 0 minutes, other entities and repeats are dropped.
+        # Over 45 and 0 minutes, other entities and repeats are dropped.
         self.assertEqual(days["2026-12-16"], [{"entity": FRONT, "minutes": 3}, {"entity": BACK, "minutes": 7}])
         self.assertEqual(self.change(garden, date="2026-12-17", action="skip")["2026-12-17"], "skip")
         # Nothing worth watering counts as a skip.

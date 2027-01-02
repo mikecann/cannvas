@@ -38,6 +38,8 @@ export type ReticRun = {
   result: "watering" | "watered" | "stopped" | "skipped";
   reason: string | null;
   minutes: number | null;
+  /** How long the whole run should take from when it starts, waits between passes included. */
+  plannedMinutes?: number | null;
   rainBefore: number | null;
   rainAfter: number | null;
 };
@@ -313,6 +315,13 @@ export function reticOutlook(
   if (!status.available) return { headline: "Controller offline", detail: "Check it's plugged in and on Wi-Fi", tone: "warn" };
 
   const open = status.zones?.find((zone) => zone.open);
+  // A scheduled run can water a zone in several passes, with gaps between, so
+  // its finish comes from what the whole run set out to do.
+  const run = schedule?.running ? status.history?.at(-1) : null;
+  if (run?.result === "watering" && run.plannedMinutes) {
+    const ends = Date.parse(run.at) + run.plannedMinutes * 60_000;
+    return { headline: ends > now ? `Watering now, done about ${clockLabel(ends)}` : "Watering now, nearly done", detail: open?.name ?? "Between zones", tone: "watering" };
+  }
   if (open) {
     const minutes = zoneMinutesLeft(status, open, now);
     const order = schedule?.zones ?? [];
@@ -627,6 +636,9 @@ export function buildReticChartDays({
   });
 }
 
+/** The most a zone gets in one scheduled run. Home Assistant splits it into passes of up to 15 minutes. */
+export const MAX_PLAN_MINUTES = 45;
+
 /** The minutes each scheduled zone starts with in the plan sheet, in the schedule's order. */
 export function planDraft(retic: ReticStatus, planned: ReticPlanDay | null, fill: boolean): ReticQueueItem[] {
   // The schedule's zones in its order, then any others, so a morning can water a zone the schedule leaves out.
@@ -640,7 +652,7 @@ export function planDraft(retic: ReticStatus, planned: ReticPlanDay | null, fill
     const autoMinutes = auto.find((zone) => zone.entityId === entityId)?.minutes;
     // An empty morning being turned on starts from Auto's own minutes, or each zone's schedule maximum.
     const minutes = set ?? (fill ? (auto.length ? autoMinutes ?? 0 : most) : 0);
-    return { entityId, minutes: Math.max(0, Math.min(15, Math.round(minutes))) };
+    return { entityId, minutes: Math.max(0, Math.min(MAX_PLAN_MINUTES, Math.round(minutes))) };
   });
 }
 

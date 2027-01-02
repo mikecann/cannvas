@@ -152,7 +152,7 @@ template:
   # rate, put a few straight-sided tins on it, run it 15 minutes, and divide
   # the average depth of water in mm by 15. `trigger` is how dry (mm short) a
   # zone gets before Auto waters it: about the water a lawn's roots can reach
-  # in sand. It's kept under what a 15-minute run can put back, or a zone
+  # in sand. It's kept under what a 45-minute run can put back, or a zone
   # could never catch up. Greener and Saver (set from Cannvas) move the
   # triggers 2 mm and the crop factors 15% either way.
   - triggers:
@@ -184,17 +184,18 @@ template:
       # (27 Nov). The bare spot got almost nothing from Front grass and
       # about 10 mm in 10 minutes from Front garden beds.
       # Back grass left measured about 1.2 mm/min (25 Nov,
-      # calm, two trays: ~12 mm lush and ~10 mm bare after 9 minutes); 1.0
-      # is set, a little under, so it errs towards more water. Back grass
+      # calm, two trays: ~12 mm lush and ~10 mm bare after 9 minutes).
+      # Both lawns were dying off by 1 Jan 2027 at 0.7 and 1.0, so they're
+      # set well under what the trays caught (0.5 and 0.8) to water longer. Back grass
       # right wasn't measured, so it stays at 0.6. Front garden beds has two
       # lawn heads plumbed on it, so it's counted like a lawn (0.7) to keep
       # that strip watered as often as the lawn around it.
       base_setup:
         valve.retic_back_grass_right: { crop: 0.7, rate: 0.6, trigger: 7 }
-        valve.retic_back_grass_left: { crop: 0.7, rate: 1.0, trigger: 7 }
+        valve.retic_back_grass_left: { crop: 0.7, rate: 0.8, trigger: 7 }
         valve.retic_back_flower_beds: { crop: 0.5, rate: 0.6, trigger: 7 }
         valve.retic_front_garden_beds: { crop: 0.7, rate: 0.6, trigger: 7 }
-        valve.retic_front_grass: { crop: 0.7, rate: 0.7, trigger: 7 }
+        valve.retic_front_grass: { crop: 0.7, rate: 0.5, trigger: 7 }
       most_mm: 40
       level: >-
         {% set parts = states('input_text.retic_schedule').split(';') %}
@@ -208,7 +209,7 @@ template:
           {% set ns.out = dict(ns.out, **{zone: {
             'crop': (zone_setup.crop * scale) | round(3),
             'rate': zone_setup.rate,
-            'trigger': [zone_setup.trigger + shift, 0.8 * 15 * zone_setup.rate] | min | round(1),
+            'trigger': [zone_setup.trigger + shift, 0.8 * 45 * zone_setup.rate] | min | round(1),
           }}) %}
         {% endfor %}
         {{ ns.out }}
@@ -339,7 +340,7 @@ template:
         {% set text = parts[0] if parts | length > 0 else '' %}
         {{ text if text is match('([01][0-9]|2[0-3]):[0-5][0-9]$') else default_start }}
       # Each zone once, 1 to 15 minutes (the WX8's own limit for a manual run).
-      # With automatic amounts, these are the most each zone gets.
+      # Only Manual uses these minutes. Auto and Set days work out their own.
       zones: >-
         {% set text = parts[1] if parts | length > 1 else '' %}
         {% set items = text.split(',') | select('match', 'valve\\.retic_[a-z0-9_]+:([1-9]|1[0-5])$') | list %}
@@ -426,7 +427,7 @@ template:
           {% set daily = state_attr('sensor.retic_weather', 'daily') %}
           {% set hourly = state_attr('sensor.retic_weather', 'hourly') %}
           {% set credit = state_attr('sensor.retic_dryness', 'credit') or {} %}
-          {% set ns = namespace(next=none, mm={}, sum=0, n=0, rain_today=0) %}
+          {% set ns = namespace(next=none, mm={}, sum=0, n=0, rain_today=0, before=0) %}
           {% if auto_from is not none and short is mapping and setup is mapping and daily is mapping %}
             {% set today = now().date().isoformat() %}
             {# If yesterday's totals are late, keep today's check so the
@@ -450,7 +451,7 @@ template:
               {% endfor %}
             {% endif %}
             {% for zone in zones if zone.entity in short and zone.entity in setup %}
-              {% set ns.mm = dict(ns.mm, **{zone.entity: ([short[zone.entity] - ns.rain_today, 0] | max) - credit.get(zone.entity, 0)}) %}
+              {% set ns.mm = dict(ns.mm, **{zone.entity: short[zone.entity] - ns.rain_today - credit.get(zone.entity, 0)}) %}
             {% endfor %}
             {% for day in range(0, 8) %}
               {% set at = today_at(start) + timedelta(days=day) %}
@@ -466,9 +467,17 @@ template:
               {% if ns.next is none and date >= auto_from and at.weekday() in auto_weekdays and at + timedelta(minutes=5) > now() and at.month not in off_months and changed != 'skip' %}
                 {% set high = daily.temperature_2m_max[i] if i >= 0 and daily.temperature_2m_max is defined else none %}
                 {% set hot = high is number and high >= 36 %}
-                {% for zone, mm in ns.mm.items() if mm > 2 * setup[zone].rate and
-                    (mm + et * setup[zone].crop >= setup[zone].trigger or (hot and mm >= setup[zone].trigger / 2)) %}
-                  {% set ns.next = at %}
+                {# An evening run also replaces what the day has already taken. #}
+                {% set elapsed = [[(at.hour + at.minute / 60 - 6) / 12, 0] | max, 1] | min %}
+                {# Today's forecast rain is left to the run to weigh up, so a
+                   late change to it can't drop the run. #}
+                {% set ns.before = rain if at.hour >= 12 and day > 0 else 0 %}
+                {% for zone, mm in ns.mm.items() %}
+                  {% set loss = et * setup[zone].crop %}
+                  {% set dry = [mm + loss * elapsed - ns.before, 0] | max %}
+                  {% if dry > 2 * setup[zone].rate and (dry + loss * (1 - elapsed) >= setup[zone].trigger or (hot and dry >= setup[zone].trigger / 2)) %}
+                    {% set ns.next = at %}
+                  {% endif %}
                 {% endfor %}
               {% endif %}
               {% for zone, mm in ns.mm.items() %}
@@ -545,6 +554,7 @@ template:
                 'minutes': data.minutes | default(none),
                 'rainBefore': data.rain_before | default(none),
                 'rainAfter': data.rain_after | default(none),
+                'planned': data.planned | default(none),
                 'wet': data.wet | default(false) in [true, 'true', 'True'],
               } %}
               {% if old and old[-1].at == entry.at %}
@@ -554,7 +564,7 @@ template:
             {% endif %}
 
   # Mornings changed on Cannvas, by local date: "skip", or the zones to water
-  # that morning in order, each {entity, minutes} (1 to 15). Cannvas fires a
+  # that morning in order, each {entity, minutes} (1 to 45). Cannvas fires a
   # retic_override event with {date, action: set|skip|clear, zones}. Each
   # change counts for that one morning only; past dates drop off just after
   # midnight and on any reload. Restored across restarts like the history.
@@ -586,7 +596,7 @@ template:
             {% for zone in data.zones | default([]) if zone is mapping %}
               {% set entity = zone.entity | default('') | string %}
               {% set minutes = zone.minutes | int(0) %}
-              {% if entity is match('valve\\.retic_[a-z0-9_]+$') and entity not in zs.seen and 1 <= minutes <= 15 %}
+              {% if entity is match('valve\\.retic_[a-z0-9_]+$') and entity not in zs.seen and 1 <= minutes <= 45 %}
                 {% set zs.seen = zs.seen + [entity] %}
                 {% set zs.list = zs.list + [{'entity': entity, 'minutes': minutes}] %}
               {% endif %}
@@ -632,10 +642,11 @@ script:
     sequence:
       - variables:
           run_minutes: "{{ [[minutes | int(0), 1] | max, 15] | min }}"
-          retic_valves: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('entity_id', 'eq', zone) | list }}"
-          others: "{{ retic_valves | selectattr('state', 'in', ['open', 'opening']) | map(attribute='entity_id') | list }}"
+          # Each of these is one template: a list of states saved in a variable
+          # turns into plain text, and filtering that finds nothing.
+          others: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('entity_id', 'eq', zone) | selectattr('state', 'in', ['open', 'opening', 'closing']) | map(attribute='entity_id') | list }}"
           # A zone in an unknown state might still be open, so don't start another.
-          unknown_others: "{{ retic_valves | selectattr('state', 'in', ['unknown', 'unavailable']) | map(attribute='entity_id') | list }}"
+          unknown_others: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('entity_id', 'eq', zone) | selectattr('state', 'in', ['unknown', 'unavailable']) | map(attribute='entity_id') | list }}"
       - condition: template
         value_template: >
           {{ is_state('input_boolean.retic_enabled', 'on')
@@ -647,9 +658,13 @@ script:
             value_template: "{{ others | length > 0 }}"
         then:
           - action: script.retic_close_all
-          # Never water two zones at once.
-          - condition: template
-            value_template: "{{ expand(others) | selectattr('state', 'ne', 'closed') | list | length == 0 }}"
+          # Never water two zones at once. A failed condition would only leave
+          # this block, so stop the whole script.
+          - if:
+              - condition: template
+                value_template: "{{ expand(others) | selectattr('state', 'ne', 'closed') | list | length > 0 }}"
+            then:
+              - stop: Another zone didn't close
       # The WX8 can carry out a Stop's close a second or two late, after the
       # next start, which left it timing a run with the zone shut (17 Dec).
       # Check the zone is still open a few seconds on, and open it again if not.
@@ -688,7 +703,9 @@ script:
           timestamp: "{{ ends }}"
       - delay:
           seconds: "{{ [ends - now().timestamp(), 0] | max }}"
+      # A Wi-Fi error here mustn't end a scheduled run before its own retries.
       - action: valve.close_valve
+        continue_on_error: true
         target:
           entity_id: "{{ zone }}"
 
@@ -813,6 +830,21 @@ script:
       - variables:
           plan: "{{ zones if zones is defined and zones is not string and zones is iterable else (state_attr('sensor.retic_next_run', 'zones') or []) }}"
           planned: "{{ plan | map(attribute='minutes') | map('int', 0) | sum }}"
+          # The WX8 stops a zone after 15 minutes, so a longer one is split
+          # into even passes. Every zone has its first pass before any has its
+          # second, which gives the water time to soak in.
+          passes: >-
+            {% set ns = namespace(out=[]) %}
+            {% for turn in range(0, 3) %}
+              {% for zone in plan %}
+                {% set total = [zone.minutes | int(0), 45] | min %}
+                {% set count = (total + 14) // 15 %}
+                {% if turn < count %}
+                  {% set ns.out = ns.out + [{'entity': zone.entity, 'minutes': total // count + (1 if turn < total % count else 0)}] %}
+                {% endif %}
+              {% endfor %}
+            {% endfor %}
+            {{ ns.out }}
           logged: "{{ started is defined and started is string and started != '' }}"
           auto_run: "{{ logged and state_attr('sensor.retic_next_run', 'mode') == 'smart' }}"
       # A manual add can arrive while Auto is deciding. Never clear its
@@ -850,10 +882,18 @@ script:
             event_data:
               at: "{{ started }}"
               result: watering
+              # Start to finish: the time spent deciding, the watering, and the
+              # time to close each zone and wait before the same one again.
+              planned: >-
+                {% set ns = namespace(seconds=(now() - as_datetime(started)).total_seconds() + planned * 60 + 8 * passes | length) %}
+                {% for item in passes %}
+                  {% if not loop.first and item.entity == loop.previtem.entity %}{% set ns.seconds = ns.seconds + 20 %}{% endif %}
+                {% endfor %}
+                {{ (ns.seconds / 60) | round(0, 'ceil') | int }}
               rain_before: "{{ past }}"
               rain_after: "{{ ahead }}"
       - repeat:
-          for_each: "{{ plan }}"
+          for_each: "{{ passes }}"
           sequence:
             - if:
                 - condition: state
@@ -861,10 +901,52 @@ script:
                   state: "off"
               then:
                 - stop: The retic was switched off
+            # Every zone must read closed before the next opens. Give the last
+            # close time to show, then retry for a couple of minutes in case the
+            # controller dropped off Wi-Fi, and end the run if it never does.
+            - if:
+                - condition: template
+                  value_template: "{{ repeat.index > 1 }}"
+              then:
+                # The WX8 can echo closed, open, closed within a couple of
+                # seconds, so let it settle before believing it.
+                - delay:
+                    seconds: 3
+                - wait_template: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('state', 'eq', 'closed') | list | length == 0 }}"
+                  timeout: "00:00:10"
+                  continue_on_timeout: true
+                - repeat:
+                    while:
+                      - condition: template
+                        value_template: "{{ repeat.index <= 4 and states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('state', 'eq', 'closed') | list | length > 0 }}"
+                    sequence:
+                      - action: script.retic_close_all
+                - if:
+                    - condition: template
+                      value_template: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('state', 'eq', 'closed') | list | length > 0 }}"
+                  then:
+                    - stop: A zone didn't close
+            # The same zone again: wait over 15 seconds, so Cannvas counts two runs.
+            - if:
+                - condition: template
+                  value_template: "{{ repeat.index > 1 and passes[repeat.index - 2].entity == repeat.item.entity }}"
+              then:
+                - delay:
+                    seconds: 20
             - action: script.retic_run_zone
               data:
                 zone: "{{ repeat.item.entity }}"
                 minutes: "{{ repeat.item.minutes }}"
+      # Nothing follows the last pass to catch a close that didn't take.
+      - delay:
+          seconds: 3
+      - action: script.retic_close_all
+      # Still not closed: stop here, so the run is logged as stopped.
+      - if:
+          - condition: template
+            value_template: "{{ states.valve | selectattr('entity_id', 'match', 'valve\\.retic_') | rejectattr('state', 'eq', 'closed') | list | length > 0 }}"
+        then:
+          - stop: A zone didn't close
       - if:
           - condition: template
             value_template: "{{ logged }}"
@@ -997,10 +1079,11 @@ automation:
               'max': daily.temperature_2m_max[i] if i >= 0 and daily.temperature_2m_max is defined and daily.temperature_2m_max[i] is number else none,
             } }}
           # What each zone gets, in the schedule's order. A zone needing under
-          # 3 minutes waits, and none gets over 15 (the WX8's limit).
+          # 3 minutes waits, and none gets over 45 (three of the WX8's runs).
           #   fixed (Manual): each zone's set minutes.
           #   days (Set days): what each zone is short (see
-          #     sensor.retic_dryness) less the rain since midnight.
+          #     sensor.retic_dryness) less the rain since midnight, plus what
+          #     today has taken so far, which that only counts after midnight.
           #   smart (Auto): the same, less the rain coming, but only on a
           #     morning when a zone will reach its trigger by tonight (or is
           #     half way there on a day of 36 degrees or more), and only for
@@ -1012,22 +1095,24 @@ automation:
             {% set setup = state_attr('sensor.retic_dryness', 'setup') %}
             {% set hot = today_weather.max is number and today_weather.max >= 36 %}
             {% set ns = namespace(out=[], go=false, rain=false, extra=[]) %}
+            {% set credit = state_attr('sensor.retic_dryness', 'credit') or {} %}
+            {% set elapsed = [[(now().hour + now().minute / 60 - 6) / 12, 0] | max, 1] | min %}
             {% for zone in state_attr('sensor.retic_next_run', 'zones') or [] %}
               {% if mode == 'fixed' %}
                 {% set ns.out = ns.out + [zone] %}
               {% elif short is mapping and setup is mapping and zone.entity in short and zone.entity in setup %}
                 {% set s = setup[zone.entity] %}
-                {% set mm = [short[zone.entity] - (rain_today | float(0)), 0] | max %}
-                {% set minutes = [(mm / s.rate) | round(2) | round(0, 'ceil') | int, 15] | min %}
+                {% set mm = [short[zone.entity] - (rain_today | float(0)) + today_weather.et * s.crop * elapsed - credit.get(zone.entity, 0), 0] | max %}
+                {% set minutes = [(mm / s.rate) | round(2) | round(0, 'ceil') | int, 45] | min %}
                 {% set item = {'entity': zone.entity, 'minutes': minutes} %}
                 {% if mode == 'days' %}
                   {% if minutes >= 3 %}{% set ns.out = ns.out + [item] %}{% endif %}
                 {% else %}
                   {% set covered = mm > 0 and (rain_coming | float(0)) >= 0.8 * mm %}
                   {# Only what the rain coming won't put back. #}
-                  {% set minutes = [([mm - (rain_coming | float(0)), 0] | max / s.rate) | round(2) | round(0, 'ceil') | int, 15] | min %}
+                  {% set minutes = [([mm - (rain_coming | float(0)), 0] | max / s.rate) | round(2) | round(0, 'ceil') | int, 45] | min %}
                   {% set item = {'entity': zone.entity, 'minutes': minutes} %}
-                  {% set needs = mm + today_weather.et * s.crop >= s.trigger or (hot and mm >= s.trigger / 2) %}
+                  {% set needs = mm + today_weather.et * s.crop * (1 - elapsed) >= s.trigger or (hot and mm >= s.trigger / 2) %}
                   {% if needs and covered %}{% set ns.rain = true %}{% endif %}
                   {% if needs and not covered and minutes >= 3 %}{% set ns.go = true %}{% endif %}
                   {% if (needs or mm >= 0.7 * s.trigger) and not covered and minutes >= 3 %}{% set ns.extra = ns.extra + [item] %}{% endif %}
@@ -1045,12 +1130,12 @@ automation:
             {{ value if value == 'skip' or (value is not string and value is iterable and value | length > 0) else none }}
           changed: "{{ override is not none and override is not string }}"
           # A changed morning waters its own zones and minutes (still at most
-          # 15, the WX8's limit) instead of what the schedule decided.
+          # 45) instead of what the schedule decided.
           plan: >-
             {% if changed %}
               {% set ns = namespace(out=[]) %}
               {% for zone in override if zone is mapping and zone.entity is defined and (zone.minutes | int(0)) >= 1 %}
-                {% set ns.out = ns.out + [{'entity': zone.entity, 'minutes': [zone.minutes | int(0), 15] | min}] %}
+                {% set ns.out = ns.out + [{'entity': zone.entity, 'minutes': [zone.minutes | int(0), 45] | min}] %}
               {% endfor %}
               {{ ns.out }}
             {% else %}{{ decision.plan }}{% endif %}

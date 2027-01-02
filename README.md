@@ -329,12 +329,15 @@ secret Home Assistant won't load its configuration.
   water loss builds evenly from 6am to 6pm. Any surplus drains away.
   A day only counts once weather fetched after it ended has both its
   numbers, so a forecast is never taken as what happened. Runs give each zone
-  what it's short less the rain since midnight, up to 15 minutes (the WX8's
-  limit), and a zone needing under 3 minutes waits. Each zone's trigger (7 mm,
-  about what a lawn's roots reach in sand) is kept under what 15 minutes puts
+  what it's short less the rain since midnight, plus the evaporation since 6am
+  that day, up to 45 minutes, and a zone needing under 3 minutes waits. Each
+  pass is at most 15 minutes, so longer ones run in even passes, every zone's
+  first before any second, which lets the water soak in. Each zone's trigger (7 mm,
+  about what a lawn's roots reach in sand) is kept under what 45 minutes puts
   back, or it could never catch up. The crop factors (0.7 lawn, 0.5 beds, but 0.7 for the front
   beds, which has two lawn heads on it) and
-  rates (0.6 mm a minute, but 1.0 for the back left lawn, measured 25 Nov) are
+  rates (0.6 mm a minute, but 0.8 for the back left lawn and 0.5 for the front
+  lawn, both set under their tray tests because the grass was dying) are
   estimates in the package: to measure a rate, put
   a few straight-sided tins on the zone, run it 15 minutes and divide the
   average depth in mm by 15.

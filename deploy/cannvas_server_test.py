@@ -759,8 +759,8 @@ class CannvasServerTest(unittest.TestCase):
         self.assertTrue(value["available"])
         # The run log passes through, dropping anything malformed.
         self.assertEqual(value["history"], [
-            {"at": "2026-09-26T06:00:00+08:00", "result": "watered", "reason": None, "minutes": 65, "rainBefore": 0.0, "rainAfter": 0.2},
-            {"at": "2026-09-29T06:00:00+08:00", "result": "skipped", "reason": "4.1 mm of rain in the last 24 hours", "minutes": None, "rainBefore": 4.1, "rainAfter": None},
+            {"at": "2026-09-26T06:00:00+08:00", "result": "watered", "reason": None, "minutes": 65, "plannedMinutes": None, "rainBefore": 0.0, "rainAfter": 0.2},
+            {"at": "2026-09-29T06:00:00+08:00", "result": "skipped", "reason": "4.1 mm of rain in the last 24 hours", "minutes": None, "plannedMinutes": None, "rainBefore": 4.1, "rainAfter": None},
         ])
         self.assertEqual([path for path, _ in FakeUpstream.requests], ["/api/states"])
 
@@ -1046,10 +1046,10 @@ class CannvasServerTest(unittest.TestCase):
     RETIC_MAX = [33.2, 33.5, 32.2, 22.9, 22.4, 24.0, 22.7, 23.2, 26.5, 29.7, 32.8, 33.1, 31.0, 30.3, 23.9, 25.8, 29.8, 31.5]
     RETIC_SETUP = {
         "valve.retic_back_grass_right": {"crop": 0.805, "rate": 0.6, "trigger": 5.0},
-        "valve.retic_back_grass_left": {"crop": 0.805, "rate": 1.0, "trigger": 5.0},
+        "valve.retic_back_grass_left": {"crop": 0.805, "rate": 0.8, "trigger": 5.0},
         "valve.retic_back_flower_beds": {"crop": 0.575, "rate": 0.6, "trigger": 5.0},
         "valve.retic_front_garden_beds": {"crop": 0.805, "rate": 0.6, "trigger": 5.0},
-        "valve.retic_front_grass": {"crop": 0.805, "rate": 0.7, "trigger": 5.0},
+        "valve.retic_front_grass": {"crop": 0.805, "rate": 0.5, "trigger": 5.0},
     }
     RETIC_ZONE_MAX = [
         {"entity": "valve.retic_back_grass_right", "minutes": 15},
@@ -1092,15 +1092,48 @@ class CannvasServerTest(unittest.TestCase):
         # The first planned morning is Home Assistant's next run.
         self.assertEqual(plan[1]["at"], "2026-12-23T06:00:00+08:00")
         self.assertEqual(plan[1]["zones"], [
-            {"entityId": "valve.retic_back_grass_right", "minutes": 15},
-            {"entityId": "valve.retic_back_grass_left", "minutes": 10},
-            {"entityId": "valve.retic_back_flower_beds", "minutes": 10},
-            {"entityId": "valve.retic_front_garden_beds", "minutes": 10},
-            {"entityId": "valve.retic_front_grass", "minutes": 14},
+            {"entityId": "valve.retic_back_grass_right", "minutes": 25},
+            {"entityId": "valve.retic_back_grass_left", "minutes": 13},
+            {"entityId": "valve.retic_back_flower_beds", "minutes": 12},
+            {"entityId": "valve.retic_front_garden_beds", "minutes": 17},
+            {"entityId": "valve.retic_front_grass", "minutes": 20},
         ])
-        self.assertEqual(plan[1]["totalMinutes"], 59)
+        self.assertEqual(plan[1]["totalMinutes"], 87)
         self.assertIsNone(plan[1]["reason"])
         self.assertEqual(plan[2]["reason"], "Auto waters Sunday, Wednesday and Friday")
+
+    def test_retic_plan_evening_start_counts_the_day(self) -> None:
+        by_id = self.plan_states(short={"valve.retic_back_grass_left": 10.0}, ran=[], next_run="2026-12-23T12:00:00+00:00")
+        now = datetime.fromisoformat("2026-12-23T05:00:00+08:00")
+        morning = self.module.retic_plan(by_id, now)[0]["zones"]
+        by_id["sensor.retic_next_run"]["attributes"]["start"] = "20:00"
+        evening = self.module.retic_plan(by_id, now)[0]["zones"]
+        # 10 mm short, then 10 plus the day's 7.48 x 0.805.
+        self.assertEqual([zone["minutes"] for zone in morning + evening], [13, 21])
+        # Rain already fallen pays for the day's loss before anything's short.
+        wet = by_id["sensor.retic_weather"]["attributes"]
+        wet["hourly"] = {"time": ["2026-12-23T03:00"], "precipitation": [14.0]}
+        wet["daily"]["precipitation_sum"] = [14.0 if day == "2026-12-23" else 0.0 for day in self.RETIC_DAYS]
+        self.assertEqual(self.module.retic_plan(by_id, now)[0]["zones"], [])
+        # Tomorrow's rain counts against tonight's run.
+        wet["hourly"] = {"time": [], "precipitation": []}
+        wet["daily"]["precipitation_sum"] = [20.0 if day == "2026-12-24" else 0.0 for day in self.RETIC_DAYS]
+        self.assertEqual(self.module.retic_plan(by_id, now)[0]["reason"], "rain due")
+
+    def test_retic_plan_weighs_the_hours_around_an_evening_start(self) -> None:
+        now = datetime.fromisoformat("2026-12-23T13:00:00+08:00")
+        start = datetime.fromisoformat("2026-12-23T00:00:00+08:00")
+        times = [(start + timedelta(hours=hour)).strftime("%Y-%m-%dT%H:00") for hour in range(49)]
+        def around(rain):
+            state = {"attributes": {"hourly": {"time": times, "precipitation": [rain.get(time, (0, 0))[0] for time in times],
+                                               "precipitation_probability": [rain.get(time, (0, 0))[1] for time in times]}}}
+            return self.module.retic_rain_around(state, now, start.replace(hour=20))
+        # Before the start, later that night at a 25% chance, and past the 24 hours.
+        self.assertEqual(around({"2026-12-23T10:00": (9, 100), "2026-12-23T18:00": (2, 50), "2026-12-23T22:00": (4, 25), "2026-12-24T23:00": (10, 100)}), (1.0, 1.0))
+        # Tomorrow evening: today's rain is already counted, and its 24 hours aren't forecast yet.
+        state = {"attributes": {"hourly": {"time": times, "precipitation": [1 if time == "2026-12-23T18:00" else 0 for time in times]}}}
+        self.assertEqual(self.module.retic_rain_around(state, now, start.replace(day=24, hour=20)), (0.0, None))
+        self.assertEqual(self.module.retic_rain_around({}, now, start), (None, None))
 
     def test_retic_plan_waters_a_watering_day_whatever_ran_before(self) -> None:
         # Three runs since Monday used to block Friday and Sunday.
@@ -1183,19 +1216,19 @@ class CannvasServerTest(unittest.TestCase):
         self.assertEqual(plan[1]["totalMinutes"], 0)
         self.assertEqual(plan[1]["reason"], "skipped on Cannvas")
         # Auto's own plan for that morning stays visible.
-        self.assertEqual(plan[1]["autoZones"][0], {"entityId": "valve.retic_back_grass_right", "minutes": 15})
+        self.assertEqual(plan[1]["autoZones"][0], {"entityId": "valve.retic_back_grass_right", "minutes": 25})
         # A skipped morning doesn't move to the next day.
         self.assertIsNone(plan[2]["override"])
         self.assertEqual(plan[2]["zones"], [])
         self.assertEqual(plan[0]["autoZones"], [])
 
     def test_retic_plan_waters_a_changed_morning_and_counts_it(self) -> None:
-        plan = self.plan_21_dec({"2026-12-22": [{"entity": "valve.retic_front_grass", "minutes": 20}, {"entity": "light.kitchen", "minutes": 5}, {"entity": "valve.retic_back_grass_right", "minutes": 0}]})
+        plan = self.plan_21_dec({"2026-12-22": [{"entity": "valve.retic_front_grass", "minutes": 50}, {"entity": "light.kitchen", "minutes": 5}, {"entity": "valve.retic_back_grass_right", "minutes": 0}]})
         # Tuesday isn't one of Auto's days, but the wall's choice wins.
         self.assertEqual(plan[0]["override"], "custom")
         self.assertEqual(plan[0]["autoZones"], [])
-        self.assertEqual(plan[0]["zones"], [{"entityId": "valve.retic_front_grass", "minutes": 15}])
-        self.assertEqual(plan[0]["totalMinutes"], 15)
+        self.assertEqual(plan[0]["zones"], [{"entityId": "valve.retic_front_grass", "minutes": 45}])
+        self.assertEqual(plan[0]["totalMinutes"], 45)
         self.assertIsNone(plan[0]["reason"])
         # Wednesday still waters, with less for the zone Tuesday did.
         usual = {zone["entityId"]: zone["minutes"] for zone in self.plan_21_dec()[1]["zones"]}
@@ -1243,7 +1276,7 @@ class CannvasServerTest(unittest.TestCase):
             {"date": "2026-12-21", "skip": True},
             {"date": "2026-12-25", "skip": True},
             {"date": "2026-12-22"},
-            {"date": "2026-12-22", "zones": [{"entityId": "valve.retic_front_grass", "minutes": 16}]},
+            {"date": "2026-12-22", "zones": [{"entityId": "valve.retic_front_grass", "minutes": 46}]},
             {"date": "2026-12-22", "zones": [{"entityId": "valve.retic_front_grass", "minutes": 2.5}]},
             {"date": "2026-12-22", "zones": [{"entityId": "valve.retic_front_grass", "minutes": True}]},
             {"date": "2026-12-22", "zones": [{"entityId": "light.kitchen", "minutes": 5}]},

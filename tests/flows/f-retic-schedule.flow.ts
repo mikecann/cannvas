@@ -133,7 +133,7 @@ flow("F", "Changing the retic schedule, with stray touches", async ({ page, step
     await expect(plan).toContainText("33°, no rain due, about 8 mm drying.");
     await expect(plan).toContainText("Front grass is 6 mm dry now (Auto waters at 7 mm).");
     await expect(plan.locator(".retic-plan-zone")).toHaveCount(5);
-    await expect(plan.getByRole("button", { name: "More for Back grass right" })).toBeDisabled();
+    await expect(plan.getByRole("button", { name: "More for Back grass right" })).toBeEnabled();
     await expect(plan.getByRole("button", { name: "Skip this day" })).toBeEnabled();
     await expect(plan.getByRole("button", { name: "Done" })).toBeEnabled();
   });
