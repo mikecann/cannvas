@@ -1297,8 +1297,8 @@ h1 { margin-bottom: 0; font: 700 clamp(2rem, 3.4vw, 3.3rem)/1.05 "Fraunces", ser
 .retic-edit-zone.left-out .car-stepper strong { color: var(--muted); }
 .retic-day-copy { margin: 14px 0 18px; }
 .retic-day-copy > span { color: var(--muted); font-size: 1.15rem; font-weight: 600; }
-.retic-day-copy > div { margin-top: 10px; display: flex; gap: 10px; }
-.retic-day-copy button { min-height: 62px; flex: 1 1 0; border: 0; border-radius: 16px; background: #ece5d8; font-size: 1.2rem; font-weight: 800; cursor: pointer; }
+.retic-day-copy > div { margin-top: 10px; display: flex; flex-wrap: wrap; gap: 10px; }
+.retic-day-copy button { min-height: 62px; flex: 1 1 88px; border: 0; border-radius: 16px; background: #ece5d8; font-size: 1.2rem; font-weight: 800; cursor: pointer; }
 .retic-day-copy button:disabled { opacity: .4; cursor: default; }
 .retic-day-copy button.on { opacity: 1; color: white; background: #2f7fb8; }
 

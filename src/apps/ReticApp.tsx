@@ -1337,12 +1337,14 @@ function ScheduleEditor({ retic, refresh, onDone }: { retic: ReticStatus; refres
 
   async function save() {
     setError(null);
-    setSaving(draft);
+    // Set days saves Auto's settings too, so never send Auto with no zones left.
+    const sent = draft.zones.length > 0 ? draft : { ...draft, zones: saved.zones };
+    setSaving(sent);
     try {
       await readJsonResponse(await fetch("/api/retic/schedule", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(draft),
+        body: JSON.stringify(sent),
         signal: AbortSignal.timeout(SAVE_LIMIT_MS),
       }), "Home Assistant didn't answer");
       await refresh();

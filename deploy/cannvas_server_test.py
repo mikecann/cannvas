@@ -1614,7 +1614,7 @@ class CannvasServerTest(unittest.TestCase):
         self.assertEqual(FakeUpstream.posts, [
             ("/api/services/script/retic_queue", {"action": "stop"}),
             ("/api/services/script/turn_off", {"entity_id": ["script.retic_run_queue", "script.retic_run_schedule", "script.retic_run_zone"]}),
-            ("/api/services/script/turn_on", {"entity_id": "script.retic_close_all"}),
+            ("/api/services/script/turn_on", {"entity_id": "script.retic_close_all", "variables": {"watch": True}}),
         ])
 
     def car(self) -> dict:

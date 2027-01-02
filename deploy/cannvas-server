@@ -1276,8 +1276,8 @@ def retic_plan(by_id: dict[str, dict[str, Any]], now: datetime | None = None, pe
         auto_zones = chosen
         override = None
         changed = overrides.get(day.isoformat()) if upcoming and enabled is not False else None
-        # Set days waters a day once, even if its start moved after the run.
-        if mode == "days" and run_days and day in run_days:
+        # A day waters once, even if its start moved after the run.
+        if run_days and day in run_days:
             changed = None
         if changed == "skip":
             chosen, reason, override = [], RETIC_SKIPPED_HERE, "skip"
@@ -2735,7 +2735,8 @@ class CannvasHandler(SimpleHTTPRequestHandler):
             home_assistant_request(config, "/api/services/script/turn_off", {"entity_id": [RETIC_QUEUE_RUNNER, RETIC_SCHEDULE_SCRIPT, RETIC_SCRIPT]})
             # Closes every open zone, retrying in Home Assistant until they all
             # report closed: the WX8 ignores a close just after a zone opens.
-            home_assistant_request(config, "/api/services/script/turn_on", {"entity_id": RETIC_CLOSE_ALL})
+            # It then watches for a zone told to open just before the Stop.
+            home_assistant_request(config, "/api/services/script/turn_on", {"entity_id": RETIC_CLOSE_ALL, "variables": {"watch": True}})
             invalidate_retic_runs_cache()
             self.send_json(200, {"ok": True})
         except Exception as error:

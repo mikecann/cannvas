@@ -402,6 +402,13 @@ class LongRunTest(unittest.TestCase):
         self.assertEqual(fire("skip", run="b", zone=BACK, index=0)["skipped"], [])
         # Nor does one for a step it has moved on from.
         self.assertEqual(fire("skip", run="a", zone=BACK, index=2)["skipped"], [])
+        # One that left just before the same zone's next pass still counts, but
+        # not once another zone has watered in between.
+        fire("progress", run="c", steps=[steps[0], steps[0], steps[1]], index=1)
+        self.assertEqual(fire("skip", run="c", zone=BACK, index=0)["skipped"], [BACK])
+        fire("progress", run="d", steps=steps, index=2)
+        self.assertEqual(fire("skip", run="d", zone=BACK, index=0)["skipped"], [])
+        fire("progress", run="a", steps=steps, index=0)
         self.assertEqual(fire("skip", run="a", zone=BACK, index=0)["skipped"], [BACK])
         self.assertEqual(fire("skip", run="a", zone=BACK, index=0)["skipped"], [BACK])
         self.assertTrue(garden.render_value(wait, dict(zone=BACK, run="a")))
@@ -463,6 +470,23 @@ class OverrideTest(unittest.TestCase):
         # A changed morning runs even when it isn't one of Auto's days.
         self.change(garden, date="2026-12-17", action="set", zones=[dict(entity=FRONT, minutes=5)])
         self.assertTrue(garden.predict_next().startswith("2026-12-17"))
+        # Once it has run, a later start doesn't water it again.
+        garden.log.append(dict(at="2026-12-17T05:00:00+08:00", result="watered"))
+        self.assertTrue(garden.predict_next().startswith("2026-12-18"))
+
+    def test_a_schedule_changed_at_the_start_waits_for_its_own_time(self):
+        garden = Garden()
+        checks = [a["value_template"] for a in WATERING["actions"] if a.get("condition") == "template"]
+        once, on_time = checks[1:3]
+        attributes = garden.env.globals["states"].sensor.retic_next_run.attributes
+        attributes["week"] = [dict(start="20:00", on=True, zones=[])] * 7
+        for mode, start, expected in (("days", "06:00", True), ("smart", "20:30", False), ("smart", "20:00", True)):
+            attributes["start"] = start
+            self.assertEqual(garden.render_value(on_time, dict(mode=mode, started="2026-12-15T20:00:00+08:00")), expected)
+        attributes["week"] = [dict(start="20:45", on=True, zones=[])] * 7
+        self.assertFalse(garden.render_value(on_time, dict(mode="days", started="2026-12-15T20:00:00+08:00")))
+        self.assertTrue(garden.render_value(once, dict(ran_dates=["2026-12-14"])))
+        self.assertFalse(garden.render_value(once, dict(ran_dates=["2026-12-15"])))
 
     def use_week(self, garden, week=None, mode="days"):
         original = garden.env.globals["states"]
